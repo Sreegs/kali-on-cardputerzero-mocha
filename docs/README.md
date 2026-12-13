@@ -2,6 +2,8 @@
 
 [Kali Cyberdeck Edition](../README.md) / Docs
 
+> The code and docs on `main` may include unreleased features. On your CardputerZero, check **Settings → System info → Cyberdeck** for your version. To read its docs, open the `main` dropdown on [GitHub](https://github.com/on-my-machine-works/kali-on-cardputerzero), choose **Tags**, and select your version.
+
 These pages explain how to install, use, and build Kali Linux Cyberdeck Edition for the M5Stack CardputerZero. The [project README](../README.md) gives the overview, screenshots, and measured numbers.
 
 Cyberdeck Edition is text-first and keyboard-driven. It supports the CardputerZero hardware and can dual-boot with Stock OS. [Who It Is For](../README.md#who-it-is-for) explains more.
