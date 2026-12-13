@@ -2232,6 +2232,59 @@ mod wifi {
     }
 
     #[test]
+    fn ipv6_chevron_spans_the_whole_card() {
+        use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+        use flipper_ui::theme::metric;
+        use flipper_ui::ui::Screen;
+        use slint::ComponentHandle;
+
+        let window = FlipperSlintPlatform::install();
+        let screen = super::demo::build();
+        screen.show().unwrap();
+        screen.set_screen(Screen::Wifi);
+        let mut details = Details { known: true, ..Default::default() };
+        details.ipv4.method = "auto".into();
+        details.ipv4.addresses = vec!["192.0.2.26/24".into()];
+        details.ipv6.method = "auto".into();
+        details.ipv6.addresses = vec!["2001:db8::1234/64".into(), "fe80::1234/64".into()];
+        let view = detail_rows(Some(&details), false, true, false);
+        let i = view.rows.iter().rposition(|r| r.act == DetailAct::Card).unwrap();
+        let row = &view.rows[i];
+        let layout = detail_layout(view.content_h);
+        let scroll = ensure_visible(row.y, row.h, layout.inner_h, view.content_h, 0);
+        let form = Detail {
+            name: "Home".into(),
+            title: "Home".into(),
+            selected: i as i32,
+            scroll,
+            details: Some(details),
+            rx: None,
+            active: true,
+            reveal: false,
+        };
+        super::apply_wifi(
+            &screen,
+            &Default::default(),
+            0,
+            &Modal::Details(form),
+            None,
+            super::WifiModalState { spin: 0, toast: "", busy: false, pressed: -1 },
+        );
+        slint::platform::update_timers_and_animations();
+        let frame = render_frame(&window).unwrap();
+        let x =
+            layout.frame_x + metric::WIFI_INNER_PAD + layout.row_w(view.content_h > layout.inner_h)
+                - 2;
+        let y = layout.inner_top + row.y - scroll;
+        let pixel = |dy: i32| frame[((y + dy) * i32::from(flipper_ui::PANEL_W) + x) as usize];
+        // A multi-address card exceeds the old 34-pixel bar. Compare its
+        // stripe away from the arrow and the stepped corners at both ends.
+        assert!(row.h > 34);
+        assert_ne!(pixel(4), pixel(-3));
+        assert_eq!(pixel(4), pixel(row.h - 5));
+    }
+
+    #[test]
     fn settings_save_without_covering_the_page() {
         assert!(!Op::Setting.shows_busy());
         assert!(Op::Profile.shows_busy());
