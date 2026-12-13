@@ -131,7 +131,8 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
 
 - **Login**: `kali` / `kali` (passwordless `sudo` enabled)
 - **SSH**: `ssh kali@<cardputer-ip>` (or `ssh kali@10.55.0.1` over USB-C OTG)
-- **Web KVM (`:8899`)**: **Off by default**. See [Stealth Mode and Web KVM Security](docs/security.md).
+- **Web KVM (`:8899`)**: **Off by default**. See [Security: Device Lock, Stealth Mode and Web KVM](docs/security.md).
+- **Device lock**: hold `Tab` to lock. By default, `Tab` or `Enter` unlocks. `Settings -> Security` can ask for your login password instead. See [Lock the Device](docs/security.md#lock-the-device).
 
 > [!IMPORTANT]
 > Like upstream Kali ARM images, SSH and passwordless `sudo` ship with `kali` / `kali`. Run `passwd` on first login to set your own password, and turn on **Stealth Mode** before connecting to untrusted networks.
@@ -216,7 +217,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | [Controls, Menus and App Stores](docs/controls.md) | Physical keymap, built-in menus, M5 Launcher, `App Manager` for M5 and Flipper apps |
 | [`cz-term` and `ov`](docs/terminal.md) | Scrollback, `OSC 133` command marks, `DECK` mode, the `ov` pager, `tldr`, pictures, the Chawan web browser |
 | [Web KVM in a Browser](docs/web-kvm.md) | The device, the Kali desktop, and the App Deck from a browser on a computer or phone |
-| [Stealth Mode and Web KVM](docs/security.md) | Lock down incoming access, choose and protect the Web KVM PIN |
+| [Security](docs/security.md) | Lock the device with your password, lock down incoming access, choose and protect the Web KVM PIN, see what the device leaves open |
 | [OTA Updates](docs/updates.md) | Ed25519-signed `cz-ota` updates, offline install, rollback |
 | [USB-C OTG, BadUSB and Wireless](docs/usb-and-wireless.md) | `usb0` Ethernet, BadUSB, MTP, bootable ISOs, monitor mode, Kali metapackages |
 | [Hotspot and Network Sharing](docs/sharing.md) | Ethernet to a Wi-Fi hotspot, or Wi-Fi to a wired device on `lan0` |

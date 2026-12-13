@@ -23,7 +23,7 @@ The Web KVM shows the CardputerZero in a browser on a computer or a phone. It ha
   </tr>
 </table>
 
-The Web KVM is off by default. A PIN protects it. [Stealth Mode and Web KVM Security](security.md) explains how the PIN works.
+The Web KVM is off by default. A PIN protects it. [Stealth Mode and Web KVM](security.md#stealth-mode-and-web-kvm) explains how the PIN works.
 
 ## Turn On the Web KVM
 

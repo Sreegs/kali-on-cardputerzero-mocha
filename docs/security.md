@@ -1,6 +1,13 @@
-# Stealth Mode and Web KVM Security
+# Security: Device Lock, Stealth Mode and Web KVM
 
-[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Stealth Mode and Web KVM Security
+[Kali Cyberdeck Edition](../README.md) / [Docs](README.md) / Security: Device Lock, Stealth Mode and Web KVM
+
+This page has two parts:
+
+- [Stealth Mode and Web KVM](#stealth-mode-and-web-kvm): what other people on the network can reach, and how the Web KVM PIN protects the Web KVM.
+- [Lock the Device](#lock-the-device): what a person who holds the device can do, and the status of the login password, `sudo`, SSH, Web KVM, and USB.
+
+## Stealth Mode and Web KVM
 
 Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet networks, you can lock down incoming access in seconds:
 
@@ -27,3 +34,30 @@ Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet 
   - The Web KVM answers a wrong PIN after 1 second, and all other logins wait during that second. Guesses sent at the same time thus do not go faster.
   - After 10 wrong PINs in a row, the Web KVM refuses all logins for 5 minutes, also with the right PIN. The login page shows how long to wait.
 - **The `Desktop` page**: the Web KVM opens the Kali desktop over its own PIN-protected connection. For this, the desktop VNC server (`wayvnc`) listens only on `127.0.0.1`, so no new port opens on the network. Your `Remote VNC (:5900)` setting does not change, and the desktop stops 30 seconds after the last `Desktop` tab closes.
+
+## Lock the Device
+
+Open `Settings -> Security`. The first four rows set the lock. The other rows show what the device leaves open to other people.
+
+- **To lock the device**: select **`Lock Now`**, or hold **`Tab`** for `1.2s`. The lock screen shows `Device Locked`, `Press TAB or ENTER`, `to unlock`. Then the panel goes dark.
+- **`Unlock With`**: press **OK** to open the list. Select an option, then press **OK** again.
+  - **`TAB or ENTER`** (the default): **`Tab`**, **`Enter`**, or the **`Unlock`** soft key unlocks the device. This option stops key presses by accident, for example in a bag. It does not stop a person.
+  - **`Password`**: the same keys open a field for your login password. Before the option changes, the device asks for the password one time. The option changes only after the correct password.
+- **When the device is locked with `Password`**:
+  - Any key on the device shows the lock screen for 4 seconds. The lock screen hides the status bar, the menus, and the apps behind it.
+  - **`Tab`** or **`Enter`** opens the password field. **`Esc`** erases the text and goes back to the lock screen. After 30 seconds with no key, the panel goes dark again.
+  - After a wrong password, the text stays in the field. You can correct one wrong character and press **`Enter`** again. While the device examines the password, `Enter` does not work.
+  - After 5 wrong passwords in a row, the next password must wait 30 seconds. Each wrong password after that doubles the wait, to a maximum of 30 minutes. The field shows the time that is left. A reboot does not reset the count.
+  - Apps that take the panel or the keyboard for themselves do not start until you unlock. These include `Terminal (Zsh)`, `M5 Launcher`, and `Input (Kbd + Mouse)` in `Kali Desktop`.
+  - The [Web KVM](web-kvm.md) continues to work, because it has its own PIN. It shows the shell, not the lock screen. While the lock screen or the password field is on the panel, the Web KVM waits. If you do not want Web KVM access, set its **Mode** to **`OFF`** before you lock.
+- **`Auto-Lock`**: press Left/Right to select **`OFF`**, **`1m`**, **`5m`**, **`15m`**, or **`30m`**. If no key on the device is pressed for this time, the device locks.
+- **`Lock at Boot`**: if this is **`ON`**, the device is locked each time the shell starts. It uses the **`Unlock With`** option.
+- **The status rows** show the current state. They do not change it:
+  - **`Login Password`**: **`Default`** while the password is still `kali`, and **`Changed`** after you change it.
+  - **`sudo`**: **`No password`** or **`Asks password`**.
+  - **`SSH`**: **`OFF`**, **`Password login`**, or **`Keys only`**.
+  - **`Web KVM`**: **`OFF`**, or the mode and the protocol with **`+ PIN`**, for example `USB / HTTPS + PIN`.
+  - **`USB Gadget`**: **`OFF`**, or the USB functions that are on, for example `MTP + serial`.
+
+> [!CAUTION]
+> If **`Login Password`** shows **`Default`**, run `passwd` in a terminal before you use **`Password`**. All people can find the default password `kali`.
