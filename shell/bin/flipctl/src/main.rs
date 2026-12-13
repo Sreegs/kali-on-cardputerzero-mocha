@@ -3761,7 +3761,7 @@ fn png(
             "web-kvm" | "kvm-pin" | "kvm-pin-edit" | "kvm-https" => &demo::WEB_KVM,
             "packages" => &demo::PACKAGES,
             "settings" => &demo::SETTINGS,
-            "security" => &demo::SECURITY,
+            "security" | "security-drop" => &demo::SECURITY,
             "idle" => {
                 screen.set_screen(Screen::Idle);
                 &demo::MAIN
@@ -3778,6 +3778,14 @@ fn png(
             screen.set_scroll((at - visible + 1).max(0));
             screen.set_menu_buttons(demo::labels(&demo::menu_buttons(menu, at)));
             screen.set_screen(Screen::Menu);
+            // The selected row's dropdown, open.
+            if name == "security-drop" {
+                let row = &demo::rows(menu)[at.max(0) as usize];
+                if let Some(choice) = demo::dropdown_of(&row.act) {
+                    let open = cz::dropdown::Open::new(choice, at as usize);
+                    cz::dropdown::show(&screen, Some(&open));
+                }
+            }
         }
     }
     // The app manager, over whatever the Apps folders hold: `manager` is the View
@@ -3968,6 +3976,34 @@ fn png(
         let input = flipper_ui::keyboard::TextInput::draft(title, &value);
         kind.apply(&screen, &input, Reveal::Masked, true);
         screen.set_screen(Screen::TextInput);
+    }
+    // The password prompt of a sealed lock: `unlock`, `unlock-wrong`, `unlock-wait`,
+    // and `lock-confirm` for turning the password lock on.
+    if let Some(name) = which.as_deref().filter(|n| n.starts_with("unlock") || *n == "lock-confirm")
+    {
+        use cz::prompt::{Kind, Reveal};
+        let confirm = name == "lock-confirm";
+        let kind = Kind::Unlock {
+            confirm,
+            retry: name == "unlock-wrong",
+            wait: if name == "unlock-wait" { 60 } else { 0 },
+            checking: name == "unlock-checking",
+        };
+        let title = if confirm { "Password lock" } else { "Device locked" };
+        // A wrong answer stays in the field, so every state but the first has text.
+        let value = "kalikali";
+        let input = flipper_ui::keyboard::TextInput::draft(title, value);
+        kind.apply(&screen, &input, Reveal::Masked, true);
+        screen.set_screen(Screen::TextInput);
+    }
+    // A sealed lock's lock screen: the plain lock's banner with nothing behind it.
+    #[cfg(feature = "device")]
+    if which.as_deref() == Some("lock-sealed") {
+        let lines: Vec<slint::SharedString> =
+            cz::lock::BANNER.iter().map(|l| (*l).into()).collect();
+        screen.set_curtain(true);
+        screen.set_modal_lines(slint::ModelRc::new(slint::VecModel::from(lines)));
+        screen.set_modal_right("Unlock".into());
     }
     if modal {
         screen.set_modal_lines(slint::ModelRc::new(slint::VecModel::from(vec![
@@ -4782,6 +4818,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         lock.want_now = true;
         eprintln!("lock           at boot");
     }
+    // Turning the password lock on waits for the password, asked at the top of the
+    // loop where nothing else holds the keyboard.
+    let mut confirm_lock = false;
+    // A dropdown open over a menu row, and the one last put on the screen.
+    let mut dropdown: Option<cz::dropdown::Open> = None;
+    let mut last_drop: Option<cz::dropdown::Open> = None;
     // The Security menu's status lines, drawn again when a fresh look comes in.
     let mut security_seen = cz::security::audit_generation();
     // What the lock banner covers, put back by the unlock: the app in front and the
@@ -5295,6 +5337,62 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
 
+        // The password: to open a sealed lock, or before one may be sealed at all.
+        if (lock.sealed && lock.prompt_wanted) || confirm_lock {
+            use cz::unlock::Purpose;
+            let purpose = if lock.sealed { Purpose::Unlock } else { Purpose::Confirm };
+            lock.prompt_wanted = false;
+            confirm_lock = false;
+            // A dropdown left up for the prompt to replace goes now, before the prompt
+            // draws: the window draws it over any screen.
+            dropdown = None;
+            last_drop = None;
+            cz::dropdown::show(&screen, None);
+            if let (Some(input), Some(sink)) = (input.as_mut(), sink.as_mut()) {
+                pending_input.clear();
+                press.cancel();
+                let accepted = match input.exclusive() {
+                    Ok(keys) => cz::unlock::Panel {
+                        screen: &screen,
+                        window: &window,
+                        input: keys.0,
+                        sink,
+                        backlight: &mut cz.backlight,
+                    }
+                    .ask(purpose, &mut frame)?,
+                    Err(e) => {
+                        eprintln!("lock           no keyboard for the password: {e}");
+                        false
+                    }
+                };
+                kb_dirty = true;
+                match (purpose, accepted) {
+                    (Purpose::Unlock, true) => {
+                        lock.unseal(Instant::now());
+                        cz.backlight.hold_dark(false);
+                        cz.backlight.wake(Instant::now());
+                        #[cfg(feature = "wayland")]
+                        if wl_front.is_some() {
+                            wl_fresh = true;
+                            wl_drawn = false;
+                        }
+                        // The panel had the prompt: all of it is drawn again.
+                        was_app_panel = true;
+                        window.request_redraw();
+                        eprintln!("lock           unlocked with the password");
+                    }
+                    (Purpose::Confirm, true) => {
+                        cz::security::set_unlock(cz::security::Unlock::Password);
+                        if screen.get_screen() == Screen::Menu {
+                            demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                        }
+                        window.request_redraw();
+                    }
+                    (_, false) => {}
+                }
+            }
+        }
+
         // The app in front asked for the background: for Back on its first step, or,
         // when true, for an Esc it left, which lands on the home screen.
         #[cfg(feature = "wayland")]
@@ -5641,7 +5739,21 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         if local_key {
             cz::lock::note_local_input(Instant::now());
         }
-        if lock.locked {
+        if lock.sealed {
+            // Sealed: a key on the device wakes the lock screen, as it lights a plain
+            // lock's, and reaches nothing else; `cz::unlock` takes it from there. Web
+            // KVM keys go on to the shell below.
+            pending_input.truncate(carried);
+            if let Some(ev_src) = input.as_mut() {
+                ev_src.clear_queues();
+            }
+            if local_key && !lock.prompt_wanted {
+                lock.prompt_wanted = true;
+                eprintln!("lock           device key: showing the lock screen");
+            }
+            lock.want_now = false;
+        }
+        if lock.locked && !lock.sealed {
             if let Some(ev_src) = input.as_mut() {
                 while ev_src.poll_typed().is_some() {}
             }
@@ -5719,7 +5831,45 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if cz::lock::take_asked() || (!lock.locked && cz::lock::auto_lock_due(Instant::now())) {
                 lock.want_now = true;
             }
-            if lock.want_now || lock.tab_held(Instant::now()) {
+            if lock.locked {
+                // Sealed, and worked from Web KVM: already as locked as it gets.
+                lock.want_now = false;
+            } else if (lock.want_now || lock.tab_held(Instant::now()))
+                && cz::security::unlock() == cz::security::Unlock::Password
+            {
+                // Dark at once, with nothing shown. An app in front stays in front for
+                // Web KVM; it gets no keys from the device and no light.
+                lock.seal();
+                cz.backlight.hold_dark(true);
+                // Blank as well as dark: a light turned on from elsewhere, such as the
+                // brightness row from Web KVM, shows nothing.
+                if let Some(sink) = sink.as_mut() {
+                    // The panel's size, not `frame`'s: sealed at boot, nothing has been
+                    // drawn into that yet.
+                    let black = vec![
+                        flipper_ui::pixel::Gray8::default();
+                        usize::from(PANEL_W) * usize::from(PANEL_H)
+                    ];
+                    sink.commit(
+                        Frame::new(&black, PANEL_W, PANEL_H),
+                        flipper_ui::Rect::new(0, 0, PANEL_W, PANEL_H),
+                    )?;
+                }
+                if switcher.is_some() {
+                    switcher = None;
+                    screen.set_screen(before_switcher);
+                }
+                pending_input.clear();
+                if let Some(ev_src) = input.as_mut() {
+                    ev_src.clear_queues();
+                }
+                press.cancel();
+                dropdown = None;
+                // The lock screen, as a plain lock shows its banner when it locks.
+                lock.prompt_wanted = true;
+                window.request_redraw();
+                eprintln!("lock           sealed until the password");
+            } else if lock.want_now || lock.tab_held(Instant::now()) {
                 let from_tab = lock.tab_down_since.is_some();
                 lock.lock(from_tab, Instant::now());
                 if switcher.is_some() {
@@ -5732,11 +5882,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 lock_prev_dialog = dialog.take();
                 dialog = Some(Dialog {
-                    lines: vec![
-                        "Device Locked".into(),
-                        "Press TAB or ENTER".into(),
-                        "to unlock".into(),
-                    ],
+                    lines: cz::lock::BANNER.iter().map(|l| l.to_string()).collect(),
                     left: "",
                     right: "Unlock",
                     act: DialogAct::None,
@@ -6851,7 +6997,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         };
                         let put = Instant::now();
                         let all = flipper_ui::pixel::Rect::new(0, 0, PANEL_W, PANEL_H);
-                        if let Some(sink) = sink.as_mut() {
+                        if let Some(sink) = sink.as_mut().filter(|_| !lock.sealed) {
                             if let Err(e) =
                                 sink.commit(flipper_ui::Frame::new(ready, PANEL_W, PANEL_H), all)
                             {
@@ -7540,6 +7686,34 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 continue;
             }
 
+            // So does an open dropdown: up and down move through its options, Ok
+            // takes one, and Back or Left closes it with nothing changed.
+            if let Some(open) = dropdown.as_mut() {
+                match event.key {
+                    FlipperKey::Up | FlipperKey::Down => {
+                        open.step(event.key == FlipperKey::Down);
+                    }
+                    FlipperKey::Ok | FlipperKey::Run => {
+                        let picked = open.pick().map(|at| (open.choice, at));
+                        match picked {
+                            // On only once the password is confirmed on the device. The
+                            // dropdown stays up until the prompt is drawn over it, on
+                            // the very next turn, so nothing flickers between the two.
+                            Some((cz::dropdown::Choice::Unlock, 1)) => confirm_lock = true,
+                            Some((cz::dropdown::Choice::Unlock, _)) => {
+                                dropdown = None;
+                                cz::security::set_unlock(cz::security::Unlock::Keys);
+                                demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                            }
+                            None => dropdown = None,
+                        }
+                    }
+                    FlipperKey::Escape | FlipperKey::Back | FlipperKey::Left => dropdown = None,
+                    _ => {}
+                }
+                continue;
+            }
+
             // A detail screen owns its keys: up and down scroll, esc returns to
             // the menu that opened it, and Update's run key starts the update.
             if let Some(detail::Live::Ethernet(w)) = live.as_ref() {
@@ -8210,6 +8384,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 (true, FlipperKey::Down) => selected = (selected + 1).rem_euclid(rows),
                 (true, FlipperKey::Up) => selected = (selected - 1).rem_euclid(rows),
+                // A row picked from a dropdown opens it, whichever way it is asked to
+                // change: what would happen is shown before anything does.
+                (true, FlipperKey::Ok | FlipperKey::Run | FlipperKey::Left | FlipperKey::Right)
+                    if demo::dropdown_of(&row.act).is_some() =>
+                {
+                    let choice = demo::dropdown_of(&row.act).unwrap();
+                    dropdown = Some(cz::dropdown::Open::new(choice, selected as usize));
+                    eprintln!("menu           dropdown {}", row.label);
+                }
                 #[cfg(feature = "remote")]
                 (true, FlipperKey::Left | FlipperKey::Right)
                     if matches!(row.stat, demo::Stat::KvmHttps) =>
@@ -9791,6 +9974,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::AppScale
                         | demo::Act::Backlight
                         | demo::Act::LcdTimeout
+                        | demo::Act::LockMode
                         | demo::Act::AutoLock
                         | demo::Act::LockAtBoot
                         | demo::Act::Audio
@@ -10593,6 +10777,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
             }
         }
+        // A dropdown shows only over the menu it was opened on: the switcher, or
+        // anything that takes the screen away, closes it.
+        if screen.get_screen() != Screen::Menu || switcher.is_some() {
+            dropdown = None;
+        }
+        if dropdown != last_drop {
+            last_drop = dropdown.clone();
+            cz::dropdown::show(&screen, dropdown.as_ref());
+        }
         // Only when the dialog actually changed.
         //
         // Handing Slint a freshly built model is a change even when its contents
@@ -10755,8 +10948,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         if let Some(damage) = damage {
             let commit_start = Instant::now();
             let composed = Frame::new(&frame, PANEL_W, PANEL_H);
+            // Sealed, the panel shows nothing at all; Web KVM goes on seeing the shell.
             if let Some(sink) = sink.as_mut() {
-                if !app_owns_panel {
+                if !app_owns_panel && !lock.sealed {
                     sink.commit(composed, damage)?;
                 }
             }
@@ -10865,7 +11059,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             bench,
             input.as_ref(),
             wait_for,
-            !pending_input.is_empty() || cz::fb_handoff::switch_asked(),
+            !pending_input.is_empty()
+                || cz::fb_handoff::switch_asked()
+                || confirm_lock
+                || (lock.sealed && lock.prompt_wanted),
         );
     }
 }

@@ -167,7 +167,7 @@ pub fn apply_menu(screen: &Root, menu: &'static Menu, net: &flipper_ui::net::Net
                 bar: false,
                 bar_fill: 0.0,
                 bar_text_x: 0.0,
-                drill: false,
+                drill: is_dropdown(&r.act),
             }
         })
         .collect();
@@ -211,6 +211,8 @@ pub enum Act {
     Backlight,
     LcdTimeout,
     LockScreen,
+    /// `Security -> Unlock With`: keys, or the login password.
+    LockMode,
     /// `Security -> Auto-Lock`: how long unused before the device locks.
     AutoLock,
     /// `Security -> Lock at Boot`.
@@ -322,6 +324,7 @@ pub enum Stat {
     Package(usize),
     Modem,
     DebugMode,
+    LockMode,
     AutoLock,
     LockAtBoot,
     /// A line of the Security menu's status part.
@@ -529,6 +532,7 @@ pub static SECURITY: Menu = Menu {
     title: "Security",
     rows: &[
         Row { label: "Lock Now", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
+        Row { label: "Unlock With", icon: 28, frames: 1, stat: Stat::LockMode, act: Act::LockMode },
         Row { label: "Auto-Lock", icon: 31, frames: 1, stat: Stat::AutoLock, act: Act::AutoLock },
         Row { label: "Lock at Boot", icon: 20, frames: 1, stat: Stat::LockAtBoot, act: Act::LockAtBoot },
         Row { label: "Login Password", icon: 25, frames: 1, stat: Stat::Security(super::security::Item::Password), act: Act::Nothing },
@@ -685,6 +689,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::Editor(i) => super::text_editor::row_status(*i),
         Stat::Package(i) => super::packages::row_status(*i),
         Stat::Modem => String::new(),
+        Stat::LockMode => super::dropdown::Choice::Unlock.status(),
         Stat::AutoLock => super::security::auto_lock_status(),
         Stat::LockAtBoot => super::security::lock_at_boot_status(),
         Stat::Security(item) => super::security::item_status(*item),
@@ -701,6 +706,18 @@ fn row_ends(stat: &Stat) -> (bool, bool) {
     }
 }
 
+/// The rows whose value is picked from a dropdown rather than stepped through.
+pub fn dropdown_of(act: &Act) -> Option<super::dropdown::Choice> {
+    match act {
+        Act::LockMode => Some(super::dropdown::Choice::Unlock),
+        _ => None,
+    }
+}
+
+fn is_dropdown(act: &Act) -> bool {
+    dropdown_of(act).is_some()
+}
+
 pub const SOFT_LABELS: [&str; 5] = ["Back", "", "", "", "Open"];
 
 /// Context-aware softkey labels `[4..8]` for the currently highlighted menu row.
@@ -712,6 +729,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
                 "Toggle"
             }
             Act::DesktopAudioSink => "Switch",
+            Act::LockMode => "Change",
             // On `More...` it opens the picker rather than stepping on.
             Act::KbdLayout if cz::kbd_on_more() => "Search",
             Act::Audio => "Mute",

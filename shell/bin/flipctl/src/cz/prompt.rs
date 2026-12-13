@@ -10,8 +10,21 @@ use flipper_ui::{
 #[derive(Clone, Copy)]
 pub enum Kind {
     Ip(ip::Field, ip::Version),
-    Password { retry: Option<&'static str> },
-    Admin { action: flipper_ui::admin::Action, retry: bool },
+    Password {
+        retry: Option<&'static str>,
+    },
+    Admin {
+        action: flipper_ui::admin::Action,
+        retry: bool,
+    },
+    /// The login password, for a sealed lock or to turn one on. Over nothing, so a
+    /// locked device shows no status, address or menu around it.
+    Unlock {
+        confirm: bool,
+        retry: bool,
+        wait: u64,
+        checking: bool,
+    },
     Pin,
     Text,
 }
@@ -45,7 +58,14 @@ impl Reveal {
 
 impl Kind {
     pub fn secret(self) -> bool {
-        matches!(self, Self::Password { .. } | Self::Pin | Self::Admin { .. })
+        matches!(self, Self::Password { .. } | Self::Pin | Self::Admin { .. } | Self::Unlock { .. })
+    }
+
+    /// Enter has to wait, with nothing wrong with the text: see `busy` in
+    /// keyboard.slint. The hint says why, and is not drawn as an error.
+    pub fn busy(self) -> bool {
+        matches!(self, Self::Unlock { checking: true, .. })
+            || matches!(self, Self::Unlock { wait, .. } if wait > 0)
     }
 
     /// The key handler and the Enter keycap must always agree.
@@ -58,7 +78,11 @@ impl Kind {
             Self::Admin { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
                 "Password too long."
             }
-            Self::Admin { .. } | Self::Text => "",
+            Self::Unlock { .. } if text.is_empty() => "Enter a password.",
+            Self::Unlock { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
+                "Password too long."
+            }
+            Self::Admin { .. } | Self::Unlock { .. } | Self::Text => "",
         }
     }
 
@@ -83,6 +107,22 @@ impl Kind {
                     "Enter your login password."
                 };
                 (Screen::Menu, action.labels().1, "Password", hint.into())
+            }
+            Self::Unlock { confirm, retry, wait, checking } => {
+                // `retry` holds only until the text is edited: the field keeps a
+                // wrong answer so one mistyped key can be put right.
+                let hint = if checking {
+                    "Checking password...".into()
+                } else if wait > 0 {
+                    format!("Too many tries. Wait {wait} s.")
+                } else if retry {
+                    "Incorrect password. Try again.".into()
+                } else if confirm {
+                    "Confirm your login password.".into()
+                } else {
+                    "Enter your login password.".into()
+                };
+                (Screen::Detail, if confirm { "Turn On" } else { "Unlock" }, "Password", hint)
             }
             Self::Pin => {
                 let hint = if count == 0 {
@@ -115,6 +155,7 @@ impl Kind {
         screen.set_kb_hint(font::fit(&hint, KB_INPUT_MAX_W).into());
         screen.set_kb_example(example.into());
         screen.set_kb_warning(self.warning(&input.text).into());
+        screen.set_kb_busy(self.busy());
         screen.set_kb_verb(verb.into());
         screen.set_kb_secret(self.secret());
         screen.set_kb_revealed(shown);

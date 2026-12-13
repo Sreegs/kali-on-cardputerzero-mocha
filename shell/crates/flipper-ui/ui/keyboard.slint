@@ -63,6 +63,9 @@ export component FieldPrompt inherits Rectangle {
     in property <string> example;
     in property <string> value;
     in property <string> warning;
+    // Nothing wrong with the text, but Enter has to wait: an answer is being
+    // checked, or tries are paused. The hint says which, in its usual tone.
+    in property <bool> busy;
     in property <length> cursor_dx;
     in property <bool> cursor_on;
     in property <int> pressed_slot: -1;
@@ -146,7 +149,7 @@ export component FieldPrompt inherits Rectangle {
             key: "Enter";
             action: root.verb;
             primary: true;
-            enabled_key: root.warning == "";
+            enabled_key: root.warning == "" && !root.busy;
             pressed: self.enabled_key && root.pressed_slot == 4;
         }
     }

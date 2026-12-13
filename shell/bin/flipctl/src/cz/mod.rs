@@ -9,6 +9,8 @@ pub mod backlight;
 pub mod desktop_hud;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod direct_kbd;
+#[cfg(feature = "slint")]
+pub mod dropdown;
 #[cfg(all(feature = "device", feature = "slint"))]
 pub mod fb_handoff;
 #[cfg(feature = "slint")]
@@ -37,6 +39,8 @@ pub mod security;
 pub mod soft_keys;
 #[cfg(feature = "slint")]
 pub mod text_editor;
+#[cfg(all(feature = "device", feature = "slint"))]
+pub mod unlock;
 #[cfg(feature = "wayland")]
 pub mod vkb;
 #[cfg(feature = "slint")]

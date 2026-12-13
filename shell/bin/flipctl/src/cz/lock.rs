@@ -5,8 +5,15 @@
 //! release, including the ones it drains while clearing. The list here is for keys
 //! from the Web KVM, which the reader never sees. Both owning the same key left its
 //! release with the reader, so the list here kept the key and ate its next press.
+//!
+//! A lock that wants the password is sealed: the panel stays dark, a key on the
+//! device shows the same lock screen a plain lock does with nothing behind it, the
+//! keys that unlock a plain lock ask for the password instead, and no app that reads
+//! the keyboard or the framebuffer itself may start. Web KVM, which has its own PIN,
+//! goes on working the shell.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use flipper_ui::{FlipperKey, KeyEvent};
@@ -16,9 +23,18 @@ pub const TAB_LOCK_HOLD: Duration = Duration::from_millis(1200);
 /// How long the lock banner stays lit after locking.
 pub const LOCK_BANNER: Duration = Duration::from_secs(3);
 /// How long the panel stays lit for a key that does not unlock.
-const LOCK_AWAKE: Duration = Duration::from_secs(4);
+pub const LOCK_AWAKE: Duration = Duration::from_secs(4);
 /// After a wake, how long every key is still spent on it.
 const WAKE_GRACE: Duration = Duration::from_millis(140);
+
+/// What the lock screen says, over the soft key Unlock.
+pub const BANNER: [&str; 3] = ["Device Locked", "Press TAB or ENTER", "to unlock"];
+
+/// The keys that unlock, as the lock screen says: Tab, or Enter (Ok). Run is the
+/// soft key under the banner's Unlock. Sealed, they ask for the password instead.
+pub fn unlocks(key: FlipperKey) -> bool {
+    matches!(key, FlipperKey::AppSwitch | FlipperKey::Ok | FlipperKey::Run)
+}
 
 /// A key pressed or let go on the lock screen.
 #[derive(Clone, Copy, Debug)]
@@ -46,7 +62,22 @@ pub struct Lock {
     swallow: Vec<FlipperKey>,
     /// Just woken: every key in this window is spent on the wake.
     wake_grace_until: Option<Instant>,
+    /// Locked until the password is given. See [`sealed`].
+    pub sealed: bool,
+    /// A key on the device, or the seal itself, asked for the lock screen.
+    pub prompt_wanted: bool,
 }
+
+/// Whether the lock is sealed, for code that has no `Lock` to look at: the app
+/// launchers, which must not hand the keyboard or the panel to anything.
+static SEALED: AtomicBool = AtomicBool::new(false);
+
+pub fn sealed() -> bool {
+    SEALED.load(Ordering::Relaxed)
+}
+
+/// What an app that may not start says.
+pub const SEALED_REFUSAL: &str = "Unlock the device first.";
 
 thread_local! {
     /// The last key pressed on the device itself. Web KVM keys do not count: the
@@ -144,6 +175,29 @@ impl Lock {
         self.awake_until = Some(now + LOCK_BANNER);
     }
 
+    /// Lock until the password is given.
+    pub fn seal(&mut self) {
+        self.want_now = false;
+        self.locked = true;
+        self.sealed = true;
+        self.prompt_wanted = false;
+        self.wait_tab_release = false;
+        self.tab_down_since = None;
+        self.awake_until = None;
+        SEALED.store(true, Ordering::Relaxed);
+    }
+
+    /// The password was given.
+    pub fn unseal(&mut self, now: Instant) {
+        self.locked = false;
+        self.sealed = false;
+        self.prompt_wanted = false;
+        self.awake_until = None;
+        self.tab_down_since = None;
+        SEALED.store(false, Ordering::Relaxed);
+        note_local_input(now);
+    }
+
     /// Whether Tab has been held long enough to lock.
     pub fn tab_held(&self, now: Instant) -> bool {
         self.tab_down_since.is_some_and(|t| now.duration_since(t) >= TAB_LOCK_HOLD)
@@ -176,7 +230,7 @@ impl Lock {
                 continue;
             }
             if down {
-                if matches!(key, Some(FlipperKey::AppSwitch | FlipperKey::Ok | FlipperKey::Run)) {
+                if key.is_some_and(unlocks) {
                     unlock = true;
                     break;
                 }
@@ -297,6 +351,17 @@ mod tests {
     }
 
     #[test]
+    fn a_seal_is_held_until_the_password_and_no_key_unlocks_it() {
+        let mut lock = Lock::default();
+        let now = Instant::now();
+        lock.seal();
+        assert!(lock.locked && lock.sealed && sealed());
+        assert_eq!(lock.awake_until, None, "nothing is shown");
+        lock.unseal(now);
+        assert!(!lock.locked && !lock.sealed && !sealed());
+    }
+
+    #[test]
     fn the_auto_lock_counts_from_the_last_key_and_zero_is_never() {
         let now = Instant::now();
         let later = |s| now + Duration::from_secs(s);
@@ -306,6 +371,18 @@ mod tests {
         ask();
         assert!(take_asked());
         assert!(!take_asked(), "taken once");
+    }
+
+    /// Tab or Enter, and Run under the banner's Unlock: the keys a plain lock
+    /// unlocks with, and the ones a sealed lock asks for the password on.
+    #[test]
+    fn only_tab_enter_and_run_unlock() {
+        assert!(unlocks(FlipperKey::AppSwitch));
+        assert!(unlocks(FlipperKey::Ok));
+        assert!(unlocks(FlipperKey::Run));
+        for k in [FlipperKey::Up, FlipperKey::Down, FlipperKey::Escape, FlipperKey::Back] {
+            assert!(!unlocks(k), "{k:?}");
+        }
     }
 
     /// Tab unlocks as it goes down, so no hold is started: still held, it does not

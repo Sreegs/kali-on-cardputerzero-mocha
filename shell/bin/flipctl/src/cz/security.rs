@@ -1,5 +1,5 @@
-//! Security: when the device locks by itself, and a read-only look at what this
-//! device leaves open.
+//! Security: how a locked device unlocks, when it locks by itself, and a read-only
+//! look at what this device leaves open.
 //!
 //! The lock settings are read on every turn of the loop, so they live in memory and
 //! are written through to the user's prefs. The status checks start programs and
@@ -9,42 +9,70 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flipper_ui::xdg::{read_pref, write_pref};
+
+/// What unlocks a locked device.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Unlock {
+    /// Tab, Ok or Run, as before: a guard against stray presses.
+    Keys,
+    /// The login password. The panel stays dark and shows nothing until it is given.
+    Password,
+}
 
 /// Idle times that lock, in seconds; 0 is never.
 pub const AUTO_LOCK_STEPS: [u32; 5] = [0, 60, 300, 900, 1800];
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 struct Settings {
+    unlock: Unlock,
     auto_lock: u32,
     at_boot: bool,
 }
 
-fn parse_settings(auto: Option<String>, boot: Option<String>) -> Settings {
+fn parse_settings(unlock: Option<String>, auto: Option<String>, boot: Option<String>) -> Settings {
+    let unlock = match unlock.as_deref().map(str::trim) {
+        Some("password") => Unlock::Password,
+        _ => Unlock::Keys,
+    };
     let auto_lock = auto
         .and_then(|s| s.trim().parse::<u32>().ok())
         .filter(|s| AUTO_LOCK_STEPS.contains(s))
         .unwrap_or(0);
     let at_boot = boot.is_some_and(|s| s.trim() == "on");
-    Settings { auto_lock, at_boot }
+    Settings { unlock, auto_lock, at_boot }
 }
 
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 
 fn settings() -> Settings {
     let mut held = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
-    *held.get_or_insert_with(|| parse_settings(read_pref("lock_auto"), read_pref("lock_boot")))
+    *held.get_or_insert_with(|| {
+        parse_settings(read_pref("lock_unlock"), read_pref("lock_auto"), read_pref("lock_boot"))
+    })
 }
 
 fn change(edit: impl FnOnce(&mut Settings)) -> Settings {
     let mut next = settings();
     edit(&mut next);
     *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
+    let unlock = if next.unlock == Unlock::Password { "password" } else { "keys" };
+    let _ = write_pref("lock_unlock", &format!("{unlock}\n"));
     let _ = write_pref("lock_auto", &format!("{}\n", next.auto_lock));
     let _ = write_pref("lock_boot", if next.at_boot { "on\n" } else { "off\n" });
     next
+}
+
+pub fn unlock() -> Unlock {
+    settings().unlock
+}
+
+/// Only after the password has been confirmed on the device: see `cz::unlock`.
+pub fn set_unlock(unlock: Unlock) {
+    change(|s| s.unlock = unlock);
+    eprintln!("lock           unlock with {unlock:?}");
 }
 
 pub fn auto_lock_secs() -> u32 {
@@ -150,6 +178,75 @@ pub fn check_password(secret: &mut String) -> bool {
     })();
     flipper_ui::admin::clear(secret);
     ok
+}
+
+// ── Wrong passwords ─────────────────────────────────────────────────────────
+
+/// Wrong passwords before any wait.
+const FREE_TRIES: u32 = 5;
+/// The first wait, doubled for each wrong password after it.
+const FIRST_WAIT: u64 = 30;
+/// The longest wait.
+const LONGEST_WAIT: u64 = 30 * 60;
+
+/// Wrong passwords in a row, and when the last one was, in seconds since the epoch.
+/// Kept on disk, so a reboot does not buy more guesses.
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+struct Tries {
+    wrong: u32,
+    last: u64,
+}
+
+impl Tries {
+    fn parse(text: &str) -> Self {
+        let mut it = text.split_whitespace().map(|w| w.parse::<u64>().ok());
+        match (it.next().flatten(), it.next().flatten()) {
+            (Some(wrong), Some(last)) => Self { wrong: wrong.min(1000) as u32, last },
+            _ => Self::default(),
+        }
+    }
+
+    fn wait(self) -> u64 {
+        if self.wrong < FREE_TRIES {
+            return 0;
+        }
+        let doublings = (self.wrong - FREE_TRIES).min(10);
+        (FIRST_WAIT << doublings).min(LONGEST_WAIT)
+    }
+
+    /// Seconds still to wait at `now`. A clock that has gone back past the last
+    /// try waits no longer than one full wait from now.
+    fn left(self, now: u64) -> u64 {
+        let wait = self.wait();
+        let until = self.last.saturating_add(wait);
+        until.saturating_sub(now).min(wait)
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn tries() -> Tries {
+    read_pref("lock_tries").map(|t| Tries::parse(&t)).unwrap_or_default()
+}
+
+/// Seconds before the next password may be tried.
+pub fn wait_secs() -> u64 {
+    tries().left(unix_now())
+}
+
+pub fn note_wrong() {
+    let t = tries();
+    let next = Tries { wrong: t.wrong.saturating_add(1), last: unix_now() };
+    let _ = write_pref("lock_tries", &format!("{} {}\n", next.wrong, next.last));
+    eprintln!("lock           wrong password ({} in a row)", next.wrong);
+}
+
+pub fn note_right() {
+    if tries().wrong > 0 {
+        let _ = write_pref("lock_tries", "0 0\n");
+    }
 }
 
 // ── Status ──────────────────────────────────────────────────────────────────
@@ -358,12 +455,13 @@ mod tests {
 
     #[test]
     fn settings_default_to_todays_behaviour() {
-        let s = parse_settings(None, None);
-        assert_eq!(s, Settings { auto_lock: 0, at_boot: false });
-        let s = parse_settings(Some("300\n".into()), Some("on".into()));
-        assert_eq!(s, Settings { auto_lock: 300, at_boot: true });
+        let s = parse_settings(None, None, None);
+        assert_eq!(s, Settings { unlock: Unlock::Keys, auto_lock: 0, at_boot: false });
+        let s = parse_settings(Some("password\n".into()), Some("300\n".into()), Some("on".into()));
+        assert_eq!(s, Settings { unlock: Unlock::Password, auto_lock: 300, at_boot: true });
         // A time the menu cannot show is no time at all.
-        assert_eq!(parse_settings(Some("17".into()), None).auto_lock, 0);
+        assert_eq!(parse_settings(None, Some("17".into()), None).auto_lock, 0);
+        assert_eq!(parse_settings(Some("PASSWORD".into()), None, None).unlock, Unlock::Keys);
     }
 
     #[test]
@@ -373,6 +471,27 @@ mod tests {
         assert_eq!(step_in(&AUTO_LOCK_STEPS, 900, true), 1800);
         assert_eq!(step_in(&AUTO_LOCK_STEPS, 1800, true), 1800);
         assert_eq!(step_in(&AUTO_LOCK_STEPS, 300, false), 60);
+    }
+
+    #[test]
+    fn waits_start_after_five_and_double_to_half_an_hour() {
+        let at = |wrong| Tries { wrong, last: 1000 };
+        assert_eq!(at(4).left(1000), 0);
+        assert_eq!(at(5).left(1000), 30);
+        assert_eq!(at(5).left(1020), 10);
+        assert_eq!(at(5).left(1030), 0);
+        assert_eq!(at(6).left(1000), 60);
+        assert_eq!(at(9).left(1000), 480);
+        assert_eq!(at(20).left(1000), LONGEST_WAIT);
+        // A clock set back does not lock anyone out for years.
+        assert_eq!(at(5).left(0), 30);
+    }
+
+    #[test]
+    fn tries_survive_a_round_trip_and_junk_reads_as_none() {
+        assert_eq!(Tries::parse("7 1700000000\n"), Tries { wrong: 7, last: 1_700_000_000 });
+        assert_eq!(Tries::parse("seven"), Tries::default());
+        assert_eq!(Tries::parse(""), Tries::default());
     }
 
     #[test]

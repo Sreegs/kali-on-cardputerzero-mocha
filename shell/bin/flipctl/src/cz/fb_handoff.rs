@@ -88,6 +88,10 @@ pub fn run_fb_app(
     use std::path::Path;
     use std::process::{Command, Stdio};
 
+    // Sealed, nothing may read the keyboard or draw on the panel but the lock.
+    if super::lock::sealed() {
+        return Err(super::lock::SEALED_REFUSAL.into());
+    }
     // A terminal hidden behind the switcher comes back as it was, rather than a
     // second one starting beside it.
     if let Some(child) = take_hidden(label) {

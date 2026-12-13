@@ -210,6 +210,10 @@ pub fn run_desktop_input(
     use std::process::Command;
     use std::time::{Duration, Instant};
 
+    // Sealed, the device's keyboard goes nowhere but the lock.
+    if crate::cz::lock::sealed() {
+        return Err(crate::cz::lock::SEALED_REFUSAL.into());
+    }
     if desktop_hid.is_none() {
         *desktop_hid = flipper_ui::uinput::DesktopHidInjector::open()
             .map_err(|e| format!("uinput unavailable: {e}"))

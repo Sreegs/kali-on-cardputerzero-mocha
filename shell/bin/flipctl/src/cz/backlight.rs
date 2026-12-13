@@ -38,11 +38,28 @@ pub struct Backlight<P: Panel = Lcd> {
     /// The last key, launch or anything else that counts as use: the idle timeout
     /// runs from here.
     last_activity: Instant,
+    /// Kept dark by a sealed lock: nothing lights the panel but the password prompt.
+    held_dark: bool,
 }
 
 impl<P: Panel> Backlight<P> {
     pub fn new(panel: P, now: Instant) -> Self {
-        Self { panel, asleep: false, was_asleep: false, last_activity: now }
+        Self { panel, asleep: false, was_asleep: false, last_activity: now, held_dark: false }
+    }
+
+    /// Keep the panel dark until released, whatever else asks for the light.
+    pub fn hold_dark(&mut self, on: bool) {
+        self.held_dark = on;
+        if on {
+            self.sleep();
+        }
+    }
+
+    /// Light the panel through a hold: only for the password prompt itself.
+    pub fn light_for_prompt(&mut self, now: Instant) {
+        self.touch(now);
+        self.asleep = false;
+        let _ = self.panel.wake();
     }
 
     /// The panel is dark.
@@ -60,6 +77,9 @@ impl<P: Panel> Backlight<P> {
     /// turned it off.
     pub fn wake(&mut self, now: Instant) {
         self.touch(now);
+        if self.held_dark {
+            return;
+        }
         self.asleep = false;
         let _ = self.panel.wake();
     }
@@ -67,7 +87,7 @@ impl<P: Panel> Backlight<P> {
     /// Count this as use, and light the panel only if it is dark. True when it was.
     pub fn wake_if_asleep(&mut self, now: Instant) -> bool {
         self.touch(now);
-        if !self.asleep {
+        if !self.asleep || self.held_dark {
             return false;
         }
         let _ = self.panel.wake();
@@ -79,6 +99,9 @@ impl<P: Panel> Backlight<P> {
     /// light is asked for on every key, as something outside the shell may have
     /// turned it off; on the bench there is no light to ask.
     pub fn wake_for_key(&mut self, now: Instant, bench: bool) -> bool {
+        if self.held_dark {
+            return false;
+        }
         let lit = !bench && self.panel.wake();
         if !self.asleep && !lit {
             return false;
@@ -216,6 +239,25 @@ mod tests {
             None,
             "counted as use"
         );
+    }
+
+    #[test]
+    fn a_hold_keeps_the_panel_dark_until_the_prompt_or_release() {
+        let t = Instant::now();
+        let mut bl = lit(30, t);
+        bl.hold_dark(true);
+        assert!(bl.asleep());
+        bl.wake(t);
+        assert!(!bl.wake_if_asleep(t));
+        assert!(!bl.wake_for_key(t, false), "the key is left for the lock");
+        assert!(bl.asleep());
+        assert_eq!(bl.panel.wakes, 0, "the light was never asked for");
+        bl.light_for_prompt(t);
+        assert!(!bl.asleep());
+        bl.sleep();
+        bl.hold_dark(false);
+        bl.wake(t);
+        assert!(!bl.asleep());
     }
 
     #[test]

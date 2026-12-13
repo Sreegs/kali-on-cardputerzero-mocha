@@ -225,6 +225,7 @@ export component Root inherits Window {
     in property <string> kb_hint;
     in property <string> kb_example;
     in property <string> kb_warning;
+    in property <bool> kb_busy;
     in property <string> kb_verb;
     in property <bool> kb_secret;
     in property <bool> kb_revealed;
@@ -248,6 +249,9 @@ export component Root inherits Window {
     in property <string> modal_left;
     in property <string> modal_right;
     in property <int> modal_pressed_slot: -1;
+    // Nothing but the dialog: a sealed lock's lock screen shows no status, address,
+    // menu or app around its banner.
+    in property <bool> curtain;
 
     // A dropdown open under the selected menu row, placed by `cz::dropdown`.
     in property <bool> drop_open;
@@ -547,6 +551,7 @@ export component Root inherits Window {
         pressed_slot: root.kb_pressed_slot;
         value: root.kb_text;
         warning: root.kb_warning;
+        busy: root.kb_busy;
         cursor_dx: root.kb_cursor_dx;
         cursor_on: root.kb_cursor_on;
         verb: root.kb_verb;
@@ -575,6 +580,12 @@ export component Root inherits Window {
         row_h: root.drop_row_h;
     }
 
+    if root.curtain: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: FlipperTheme.white;
+    }
+
     if root.modal_lines.length > 0: Modal {
         lines: root.modal_lines;
         left_label: root.modal_left;
@@ -584,14 +595,14 @@ export component Root inherits Window {
 
     // The same wash and spinner the wifi screen waits with, over the whole body: what
     // is underneath stays legible as context and plainly not current.
-    if root.app_starting: Rectangle {
+    if root.app_starting && !root.curtain: Rectangle {
         x: 0;
         y: FlipperTheme.status_bar_h;
         width: 100%;
         height: root.height - FlipperTheme.status_bar_h;
         background: FlipperTheme.overlay.with-alpha(FlipperTheme.wash_alpha);
     }
-    if root.app_starting: Image {
+    if root.app_starting && !root.curtain: Image {
         x: Math.floor((root.width - FlipperTheme.spin_w) / 2 / 1px) * 1px;
         y: Math.floor((root.height - FlipperTheme.spin_h) / 2 / 1px) * 1px;
         width: FlipperTheme.spin_w;
@@ -603,7 +614,7 @@ export component Root inherits Window {
         source-clip-width: FlipperTheme.spin_w / 1px;
         source-clip-height: FlipperTheme.spin_h / 1px;
     }
-    if root.portrait_strip: PortraitBar {
+    if root.portrait_strip && !root.curtain: PortraitBar {
         x: 0;
         y: root.height - FlipperTheme.status_bar_h;
         battery: root.battery;
