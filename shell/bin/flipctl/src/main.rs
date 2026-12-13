@@ -2223,6 +2223,23 @@ mod wifi {
         Setting,
     }
 
+    impl Op {
+        /// Switches already show the new value. Only connection changes need
+        /// the dimmed page and spinner while NetworkManager responds.
+        pub fn shows_busy(&self) -> bool {
+            !matches!(self, Self::Setting)
+        }
+    }
+
+    #[test]
+    fn settings_save_without_covering_the_page() {
+        assert!(!Op::Setting.shows_busy());
+        assert!(Op::Profile.shows_busy());
+        assert!(Op::JoinSaved("Home".into()).shows_busy());
+        assert!(Op::JoinOpen.shows_busy());
+        assert!(Op::JoinKeyed("Home".into()).shows_busy());
+    }
+
     pub type PendingOp = (Op, std::sync::mpsc::Receiver<Result<(), String>>);
 
     /// Read one profile's settings off the render loop.
@@ -2282,24 +2299,33 @@ mod wifi {
         ))
     }
 
-    /// The settings modal's rows.
-    pub fn detail_model(rows: &[DetailRow]) -> slint::ModelRc<flipper_ui::ui::WifiDetailRow> {
-        slint::ModelRc::new(slint::VecModel::from(
-            rows.iter()
-                .map(|r| flipper_ui::ui::WifiDetailRow {
-                    kind: r.kind,
-                    y: r.y as f32,
-                    h: r.h as f32,
-                    label: r.label.as_str().into(),
-                    value: r.value.as_str().into(),
-                    selectable: r.selectable,
-                    in_card: r.in_card,
-                    toggle: r.toggle,
-                    dim: r.dim,
-                    nudge: r.nudge,
-                })
-                .collect::<Vec<_>>(),
-        ))
+    /// Keep the row model in place when a switch or password changes.
+    pub fn update_detail_rows(screen: &flipper_ui::ui::Root, rows: &[DetailRow]) {
+        use slint::Model;
+        let model = screen.get_wifi_detail_rows();
+        let values = rows.iter().map(|r| flipper_ui::ui::WifiDetailRow {
+            kind: r.kind,
+            y: r.y as f32,
+            h: r.h as f32,
+            label: r.label.as_str().into(),
+            value: r.value.as_str().into(),
+            selectable: r.selectable,
+            in_card: r.in_card,
+            toggle: r.toggle,
+            dim: r.dim,
+            nudge: r.nudge,
+        });
+        if model.row_count() != rows.len() {
+            screen.set_wifi_detail_rows(slint::ModelRc::new(slint::VecModel::from(
+                values.collect::<Vec<_>>(),
+            )));
+        } else {
+            for (i, row) in values.enumerate() {
+                if model.row_data(i).as_ref() != Some(&row) {
+                    model.set_row_data(i, row);
+                }
+            }
+        }
     }
 }
 
@@ -3434,7 +3460,7 @@ struct WifiModalState<'a> {
     spin: i32,
     /// A message over the modal, or empty.
     toast: &'a str,
-    /// An nmcli write is out.
+    /// A connection change needs the modal spinner.
     busy: bool,
     /// The row flashing under a press, or -1.
     pressed: i32,
@@ -3551,7 +3577,7 @@ fn apply_wifi(
             let layout = wifi::detail_layout(view.content_h);
             let needs_scroll = view.content_h > layout.inner_h;
             wifi::fit_password(&mut view.rows, layout.row_w(needs_scroll));
-            screen.set_wifi_detail_rows(wifi::detail_model(&view.rows));
+            wifi::update_detail_rows(screen, &view.rows);
             screen.set_wifi_modal_tab(d.title.as_str().into());
             screen.set_wifi_modal_selected(d.selected);
             screen.set_wifi_modal_offset(d.scroll as f32);
@@ -9979,9 +10005,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 let toast_for = Duration::from_millis(timing::TOAST_MS as u64);
                 match rx.try_recv() {
                     // The toggle already updated its row when pressed.
-                    Ok(Ok(())) if matches!(op, wifi::Op::Setting) => {
-                        wifi_dirty = true;
-                    }
+                    Ok(Ok(())) if matches!(op, wifi::Op::Setting) => {}
                     // Joined, left or deleted. Either way the modal was about a
                     // state that has just changed, so it closes and the page behind
                     // it reports the new one; its own poller picks the rest up.
@@ -10060,7 +10084,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // The spinner turns while a modal is waiting on something. The loop
             // repaints only when something moved, so the frame index is what says
             // it did.
-            let waiting = wifi_op.is_some()
+            let busy = wifi_op.as_ref().is_some_and(|(op, _)| op.shows_busy());
+            let waiting = busy
                 || match &wifi_modal {
                     wifi::Modal::Visible(_) => {
                         !wifi_live.as_ref().is_some_and(|l| l.scan.get().ready)
@@ -10093,7 +10118,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     WifiModalState {
                         spin: wifi_spin,
                         toast: wifi_toast.as_ref().map(|(t, _)| t.as_str()).unwrap_or(""),
-                        busy: wifi_op.is_some(),
+                        busy,
                         pressed: if press.row_pressed() {
                             match &wifi_modal {
                                 wifi::Modal::Visible(list) | wifi::Modal::Saved(list) => {
