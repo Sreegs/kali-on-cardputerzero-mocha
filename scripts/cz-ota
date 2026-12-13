@@ -963,6 +963,15 @@ if [[ "${1:-}" == --* ]]; then
         shift
     done
 
+    # Panel updates must verify signatures even on a development image.
+    if (( FROM_UI )); then
+        if (( ALLOW_UNSIGNED )); then
+            echo "Unsigned updates are unavailable from the panel." >&2
+            exit 2
+        fi
+        CZ_OTA_ALLOW_UNSIGNED=0
+    fi
+
     if (( LIST )); then
         emit_ui_list "$ALL"
         exit 0

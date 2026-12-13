@@ -24,9 +24,9 @@
 //! | `usbip-share/<port>` | a device in a socket, served by USB/IP on port 3240 | the device to its own driver; usbipd stopped if we started it |
 //! | `usbip-attach/<ipv4>/<busid>` | a device another machine serves, attached here; where it landed is in `/run/flipctl-usbip-attach-<ipv4>+<busid>` | detached |
 //!
-//! A hold that outlives flipctl is given back when flipctl starts again. The work is
-//! root scripts run through `sudo -n`, the passwordless sudo flipctl already relies
-//! on. The state they share is in /run, so it is volatile like the hold.
+//! A hold that outlives flipctl is given back when flipctl starts again. Cleanup
+//! has its own sudo operation, limited to restoring a named resource from
+//! system state. It needs no password when the borrowing app has gone.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -141,6 +141,15 @@ impl Resource {
     }
 
     fn release(&self) -> Result<(), String> {
+        if unsafe { libc::geteuid() } == 0 {
+            return self.release_here();
+        }
+        let mut cmd = Command::new("/usr/bin/sudo");
+        cmd.args(["-n", "/usr/bin/czctl", "release-hardware", &self.name()]);
+        run(&mut cmd)
+    }
+
+    fn release_here(&self) -> Result<(), String> {
         match self {
             Resource::Mt7921 => root(&format!("{MT7921_COMMON}{RELEASE}"), &[]),
             Resource::WifiMonitor(_) => root(&format!("{MONITOR_COMMON}{MONITOR_RELEASE}"), &[]),
@@ -657,12 +666,29 @@ exit 0
 /// say what went wrong in its own words.
 fn root(script: &str, args: &[&str]) -> Result<(), String> {
     let user = user_name().ok_or("no name for this user")?;
-    let out = Command::new("sudo")
-        .args(["-n", "sh", "-c", script, "sh", &user])
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("sudo: {e}"))?;
+    let mut cmd = if unsafe { libc::geteuid() } == 0 {
+        Command::new("/bin/sh")
+    } else {
+        let mut cmd = Command::new("/usr/bin/sudo");
+        cmd.args(["-n", "/bin/sh"]);
+        cmd
+    };
+    cmd.args(["-c", script, "sh", &user]).args(args);
+    run(&mut cmd)
+}
+
+/// Privileged cleanup accepts only canonical resource names. The caller cannot
+/// supply a script, device path, process ID or choice of user.
+pub fn release_hardware(name: &str) -> Result<(), String> {
+    let resource = Resource::parse(name).ok_or("invalid hardware resource")?;
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("hardware cleanup requires root".into());
+    }
+    resource.release_here()
+}
+
+fn run(cmd: &mut Command) -> Result<(), String> {
+    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("hardware: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -871,6 +897,16 @@ mod tests {
     #[test]
     fn an_error_is_one_json_string() {
         assert_eq!(error("say \"no\"\n"), r#"{"error":"say \"no\""}"#);
+    }
+
+    #[test]
+    fn cleanup_accepts_only_resource_names() {
+        for arg in ["", "hold", "wifi-monitor 123", "usb/../1-1", "usbip-attach/999.0.0.1/1-2"] {
+            assert_eq!(release_hardware(arg).unwrap_err(), "invalid hardware resource");
+        }
+        // The borrower's PID never crosses the privilege boundary during cleanup.
+        let name = Resource::WifiMonitor(42).name();
+        assert_eq!(Resource::parse(&name), Some(Resource::WifiMonitor(0)));
     }
 
     /// Only a sysfs port name reaches a script.

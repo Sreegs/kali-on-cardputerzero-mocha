@@ -76,15 +76,13 @@ for h in $sudo_helpers; do
     fi
 done
 
-if command -v visudo >/dev/null 2>&1; then
-    if visudo -cf overlays/etc/sudoers.d/czctl-helpers >/dev/null 2>&1; then
-        :
-    elif sudo -n visudo -cf overlays/etc/sudoers.d/czctl-helpers >/dev/null 2>&1; then
-        :
-    else
-        err "visudo syntax check failed on overlays/etc/sudoers.d/czctl-helpers"
-    fi
+# The image uses upstream sudo. Some builders also ship sudo-rs, whose
+# visudo does not parse argument regexes. Validate with the image dialect.
+if checker="$(command -v visudo.ws || command -v visudo)"; then
+    "$checker" -cqf overlays/etc/sudoers.d/czctl-helpers || err "Invalid CZ sudoers"
+    sed 's/@USER@/kali/' deck/packaging/sudoers.d/cz-jack | "$checker" -cqf - || err "Invalid Jack sudoers"
 fi
+python3 -B scripts/tests/test_sudoers.py || err "Unexpected CZ sudo permission"
 
 if (( fail )); then
     exit 1

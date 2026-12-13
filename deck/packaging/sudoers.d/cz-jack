@@ -1,4 +1,4 @@
 # cz-jack: the deck user may toggle the zero-TX guard and request one DHCP lease,
 # through this one fixed helper and nothing else. Installed by
 # packaging/build-apps.sh --system (@USER@ is replaced there).
-@USER@ ALL=(root) NOPASSWD: /usr/bin/cz-jack-guard on *, /usr/bin/cz-jack-guard off *, /usr/bin/cz-jack-guard lease *
+@USER@ ALL=(root) CWD=/ NOPASSWD: NOSETENV: /usr/bin/cz-jack-guard ^(on|off|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$

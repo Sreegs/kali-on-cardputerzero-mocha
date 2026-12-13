@@ -141,7 +141,7 @@ CZREL
 cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-browser cz-pkg; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg; do
     cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
     ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
 done
@@ -208,6 +208,7 @@ set -euo pipefail
 umask 022
 rm -rf /tmp/cz-live-sync
 cd /var/tmp/cz-live-sync
+visudo -cqf etc/sudoers.d/czctl-helpers
 
 # 1. Remove excluded standalone demo packages & undo legacy APPLaunch/ZClaw/splash diversions
 dpkg --purge m5cardputerzero-music m5cardputerzero-piano m5cardputerzero-keyboard-guide 2>/dev/null || true
@@ -533,11 +534,7 @@ if id kali >/dev/null 2>&1; then
     touch /home/kali/.hushlogin && chown kali:kali /home/kali/.hushlogin
 fi
 
-cat > /etc/sudoers.d/kali-nopasswd <<'EOF'
-Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-kali ALL=(ALL) NOPASSWD:ALL
-EOF
-chmod 440 /etc/sudoers.d/kali-nopasswd
+# Preserve the device's existing sudo policy, including a removed blanket grant.
 install -m 440 etc/sudoers.d/czctl-helpers /etc/sudoers.d/czctl-helpers
 
 # Upgrade / restore stock M5 APPLaunch (0.6.111+) if needed, keeping it strictly on-demand

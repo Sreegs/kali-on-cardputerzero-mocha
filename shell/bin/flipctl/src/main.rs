@@ -32,7 +32,17 @@ fn main() -> ExitCode {
             _ => ExitCode::from(1),
         };
     }
-    if args.first().map(String::as_str) == Some("sd-modes") {
+    if args.first().map(String::as_str) == Some("release-hardware") {
+        let [_, name] = args.as_slice() else { return ExitCode::FAILURE };
+        return match flipper_ui::claim::release_hardware(name) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("release-hardware: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.as_slice() == ["sd-modes"] {
         return sd_modes();
     }
     if args.first().map(String::as_str) == Some("sim-sel") {

@@ -1,0 +1,110 @@
+"""Check the CZ grant in isolation. Never execute an allowed command."""
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+POLICY = ROOT / "overlays/etc/sudoers.d/czctl-helpers"
+JACK = ROOT / "deck/packaging/sudoers.d/cz-jack"
+CONVERTER = shutil.which("cvtsudoers.ws") or shutil.which("cvtsudoers")
+
+# Also used for sudo -ll checks on the device. Each command represents a real
+# caller. The keyboard layout also accepts an optional variant.
+ALLOWED = [
+    "cz-stealth on", "cz-stealth off", "cz-share hotspot", "cz-share lan",
+    "cz-share off", "cz-share psk", "cz-jack-guard on eth0", "cz-jack-guard off lan0",
+    "cz-jack-guard lease enp2s0.10", "systemctl start bluetooth",
+    "cz-cap-uart on", "cz-cap-uart off", "cz-keyboard-layout set us",
+    "cz-keyboard-layout set us intl", "dtoverlay spi0-spidev2-gpio22-overlay",
+    "czctl sd-modes", "czctl release-hardware usb/1-1.2",
+    "czctl release-hardware usbip-share/2-1", "czctl release-hardware usbip-attach/192.0.2.1/1-2",
+    "cz-desktop-deps", "cz-ui-mode czctl", "cz-ui-mode applaunch", "cz-ui-mode sanitize",
+    "systemctl --no-block start cz-desktop-deps.service", "systemctl --no-block stop fb_load.service",
+    "systemctl reboot", "systemctl poweroff", "cz-ota --progress --from-ui 1797174000",
+    "cz-ota --progress --from-ui --force 123", "cz-ota --rollback --from-ui",
+    *(f"czctl release-hardware {r}" for r in ("mt7921", "wifi-monitor", "udc", "uac2", "hid", "bt-hid")),
+    *(f"cz-hdmi-hotplug {m}" for m in ("auto", "always", "off", "sync")),
+    *(f"systemctl {m} cz-desktop-vnc.service" for m in ("start", "stop", "restart")),
+    *(f"{tool} {m}" for tool in ("cz-usb-gadget", "cz-flipper-gadget")
+      for m in ("net", "router-lan", "hid", "combo", "mtp", "off")),
+]
+RESTRICTED = [
+    "cz-ota", "cz-ota --progress --from-ui --allow-unsigned 123", "cz-ota _commit-staged",
+    "cz-ota _rollback-now", "cz-ota install /tmp/bundle.tar.xz", "cz-ota --progress --from-ui -1",
+    "cz-flipper-gadget iso /tmp/disk.img", "cz-usb-gadget loot /tmp/file",
+    "cz-flipper-gadget create-loot 64 /tmp/file", "cz-share _watch", "cz-share set-psk test",
+    "cz-keyboard-layout set ../us", "cz-jack-guard on ../eth0", "cz-jack-guard off -a",
+    "czctl --panel", "czctl release-hardware usb/../1-1", "czctl release-hardware unknown",
+    "systemctl start ssh", "systemd-run true", "sh -c true", "apt-get update",
+    *(f"{cmd} extra" for cmd in ALLOWED if cmd != "cz-keyboard-layout set us"),
+]
+
+
+def commands(policy):
+    result = subprocess.run([CONVERTER, "-e", "-f", "json", "-"], input=policy,
+                            text=True, check=True, stdout=subprocess.PIPE)
+    user, = json.loads(result.stdout)["User_Specs"]
+    spec, = user["Cmnd_Specs"]
+    if spec["runasusers"] != [{"username": "root"}] or spec["Options"] != [
+        {"runcwd": "/"}, {"authenticate": False}, {"setenv": False}
+    ]:
+        raise AssertionError("Expected root-only NOPASSWD and NOSETENV")
+    return [entry["command"] for entry in spec["Commands"]]
+
+
+@unittest.skipUnless(CONVERTER, "requires upstream sudo's cvtsudoers")
+class Sudoers(unittest.TestCase):
+    def test_capabilities(self):
+        rules = commands(POLICY.read_text())
+        # The image installs legacy symlinks. Keep both paths equally restricted.
+        prefix = "/usr/local/bin/"
+        local = {r.replace(prefix, "/usr/bin/") for r in rules if r.startswith(prefix)}
+        rules = [r for r in rules if not r.startswith(prefix)]
+        self.assertEqual(local, {r for r in rules if r.startswith("/usr/bin/cz-")})
+        matched = set()
+        for request in ALLOWED + RESTRICTED:
+            command, _, args = ("/usr/bin/" + request).partition(" ")
+            matches = set()
+            for rule in rules:
+                path, _, pattern = rule.partition(" ")
+                self.assertTrue(pattern, rule)
+                if pattern.startswith("^"):
+                    self.assertTrue(pattern.endswith("$"), rule)
+                    ok = re.fullmatch(pattern, args)
+                else:
+                    self.assertNotRegex(pattern, r"[*?\[]")
+                    ok = args == ("" if pattern == '""' else pattern)
+                if path == command and ok:
+                    matches.add(rule)
+            self.assertEqual(bool(matches), request in ALLOWED, request)
+            matched.update(matches)
+        self.assertEqual(matched, set(rules), "add a positive case for each new rule")
+
+    def test_standalone_rules(self):
+        jack = commands(JACK.read_text().replace("@USER@", "kali"))
+        self.assertEqual(jack, [r for r in commands(POLICY.read_text()) if r.startswith("/usr/bin/cz-jack-guard ")])
+
+
+class Updates(unittest.TestCase):
+    def test_panel_requires_signed_ota(self):
+        # Exercise the real flag parser with a development default, stopping
+        # before any downloads, privilege checks or writes.
+        source = (ROOT / "scripts/cz-ota").read_text()
+        parser = source[source.index('if [[ "${1:-}" == --* ]]'):source.index('subcmd="${1:-status}"')]
+        stub = 'CZ_OTA_ALLOW_UNSIGNED=1\nrun_remote_update() { echo "$3 $CZ_OTA_ALLOW_UNSIGNED"; }\n'
+
+        def progress(*args):
+            return subprocess.run(["bash", "-eu", "-c", stub + parser, "cz-ota", "--progress", *args, "123"],
+                                  text=True, capture_output=True)
+
+        self.assertEqual(progress("--from-ui", "--allow-unsigned").returncode, 2)
+        self.assertEqual(progress("--from-ui", "--force").stdout, "0 0\n")
+        self.assertEqual(progress("--allow-unsigned").stdout, "1 1\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
