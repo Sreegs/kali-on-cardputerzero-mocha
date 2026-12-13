@@ -4778,6 +4778,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         eprintln!("display        restored LCD backlight on startup");
     }
     let mut lock = cz::lock::Lock::default();
+    if cz::security::lock_at_boot() {
+        lock.want_now = true;
+        eprintln!("lock           at boot");
+    }
     // The Security menu's status lines, drawn again when a fresh look comes in.
     let mut security_seen = cz::security::audit_generation();
     // What the lock banner covers, put back by the unlock: the app in front and the
@@ -5529,6 +5533,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 pending_remote_raw.push(raw);
             }
         }
+        // What is queued already was left by an earlier turn, Web KVM keys among it
+        // (they join this queue at the end of a turn). Only what is read from here on
+        // came from the device itself.
+        let carried = pending_input.len();
         if let Some(sink) = sink.as_mut() {
             while let Some(event) = sink.poll_key() {
                 pending_input.push(event);
@@ -5627,6 +5635,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         };
         kb_dirty |= reveal.update(focused, alt.tapped, alt.held);
 
+        // A key on the device holds off the auto-lock; Web KVM keys do not.
+        let local_key = phys_key_down
+            || pending_input.get(carried..).is_some_and(|new| new.iter().any(|e| e.down));
+        if local_key {
+            cz::lock::note_local_input(Instant::now());
+        }
         if lock.locked {
             if let Some(ev_src) = input.as_mut() {
                 while ev_src.poll_typed().is_some() {}
@@ -5702,6 +5716,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 pending_input.push(flipper_ui::KeyEvent { key: FlipperKey::AppSwitch, down: true });
             }
 
+            if cz::lock::take_asked() || (!lock.locked && cz::lock::auto_lock_due(Instant::now())) {
+                lock.want_now = true;
+            }
             if lock.want_now || lock.tab_held(Instant::now()) {
                 let from_tab = lock.tab_down_since.is_some();
                 lock.lock(from_tab, Instant::now());
@@ -8150,6 +8167,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | demo::Act::Rail(_)
                     | demo::Act::Stealth
                     | demo::Act::CapUart
+                    | demo::Act::LockAtBoot
             );
             let is_step = matches!(
                 row.act,
@@ -8157,6 +8175,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | demo::Act::AppScale
                     | demo::Act::Backlight
                     | demo::Act::LcdTimeout
+                    | demo::Act::AutoLock
                     | demo::Act::Audio
                     | demo::Act::UsbGadget
                     | demo::Act::HdmiMode
@@ -8204,6 +8223,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         demo::Act::Rail(rail) => {
                             rail.toggle();
                         }
+                        demo::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
                         demo::Act::Stealth => {
                             if flipper_ui::leds::cz::toggle_stealth() {
                                 cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
@@ -8258,6 +8278,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         demo::Act::Backlight => flipper_ui::leds::cz::step_backlight(right),
                         demo::Act::LcdTimeout => flipper_ui::leds::cz::step_lcd_timeout(right),
+                        demo::Act::AutoLock => cz::security::step_auto_lock(right),
                         demo::Act::Audio => flipper_ui::audio::step_volume(right),
                         demo::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(right),
                         demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(right),
@@ -8336,6 +8357,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         demo::Act::Backlight => flipper_ui::leds::cz::cycle_backlight(),
                         demo::Act::LcdTimeout => flipper_ui::leds::cz::cycle_lcd_timeout(),
+                        demo::Act::AutoLock => cz::security::cycle_auto_lock(),
                         demo::Act::Audio => flipper_ui::audio::toggle_mute(),
                         demo::Act::UsbGadget => flipper_ui::leds::cz::step_usb_gadget(true),
                         demo::Act::HdmiMode => flipper_ui::leds::cz::step_hdmi_mode(true),
@@ -8398,6 +8420,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         demo::Act::Rail(rail) => {
                             rail.toggle();
                         }
+                        demo::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
                         demo::Act::Stealth => {
                             if flipper_ui::leds::cz::toggle_stealth() {
                                 cz.last_stealth_shown = flipper_ui::leds::cz::stealth_enabled();
@@ -9768,6 +9791,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::AppScale
                         | demo::Act::Backlight
                         | demo::Act::LcdTimeout
+                        | demo::Act::AutoLock
+                        | demo::Act::LockAtBoot
                         | demo::Act::Audio
                         | demo::Act::Rail(_)
                         | demo::Act::UsbGadget

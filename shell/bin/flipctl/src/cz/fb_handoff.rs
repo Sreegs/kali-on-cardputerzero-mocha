@@ -434,7 +434,17 @@ fn watch(
             }
         } else if let Some(inp) = input.as_mut() {
             hide |= inp.take_alt_tab();
+            if inp.take_key_activity() {
+                super::lock::note_local_input(Instant::now());
+            }
             inp.clear_queues();
+        }
+        // A terminal left alone goes behind the switcher, as Opt+Tab puts it, for the
+        // shell to lock. Other apps cannot be put away, so they lock when they end.
+        if is_term && super::lock::auto_lock_due(Instant::now()) {
+            eprintln!("fb-app         idle: {label} put away to lock");
+            super::lock::ask();
+            hide = true;
         }
 
         #[cfg(feature = "remote")]

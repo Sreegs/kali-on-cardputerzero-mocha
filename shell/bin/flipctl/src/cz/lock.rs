@@ -6,6 +6,7 @@
 //! from the Web KVM, which the reader never sees. Both owning the same key left its
 //! release with the reader, so the list here kept the key and ate its next press.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use flipper_ui::{FlipperKey, KeyEvent};
@@ -45,6 +46,45 @@ pub struct Lock {
     swallow: Vec<FlipperKey>,
     /// Just woken: every key in this window is spent on the wake.
     wake_grace_until: Option<Instant>,
+}
+
+thread_local! {
+    /// The last key pressed on the device itself. Web KVM keys do not count: the
+    /// device locks for want of someone at it, whoever is working it from afar.
+    static LAST_LOCAL: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// A loop that cannot lock by itself, a terminal's, gave the panel back to lock.
+    static ASKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A key went down on the device.
+pub fn note_local_input(now: Instant) {
+    LAST_LOCAL.with(|c| c.set(Some(now)));
+}
+
+/// The device has gone unused for the auto-lock time.
+pub fn auto_lock_due(now: Instant) -> bool {
+    let last = LAST_LOCAL.with(|c| match c.get() {
+        Some(last) => last,
+        None => {
+            c.set(Some(now));
+            now
+        }
+    });
+    idle_for(last, now, super::security::auto_lock_secs())
+}
+
+/// Unused since `last` for `secs` or longer; never with `secs` 0.
+fn idle_for(last: Instant, now: Instant, secs: u32) -> bool {
+    secs > 0 && now.saturating_duration_since(last) >= Duration::from_secs(u64::from(secs))
+}
+
+/// Ask the main loop to lock as soon as it runs again.
+pub fn ask() {
+    ASKED.with(|c| c.set(true));
+}
+
+pub fn take_asked() -> bool {
+    ASKED.with(|c| c.replace(false))
 }
 
 impl Lock {
@@ -254,6 +294,18 @@ mod tests {
         assert!(!lock.feed(vec![pad(FlipperKey::AppSwitch, false)], now));
         assert!(lock.locked);
         assert!(lock.feed(vec![pad(FlipperKey::AppSwitch, true)], now));
+    }
+
+    #[test]
+    fn the_auto_lock_counts_from_the_last_key_and_zero_is_never() {
+        let now = Instant::now();
+        let later = |s| now + Duration::from_secs(s);
+        assert!(!idle_for(now, later(59), 60));
+        assert!(idle_for(now, later(60), 60));
+        assert!(!idle_for(now, later(100_000), 0));
+        ask();
+        assert!(take_asked());
+        assert!(!take_asked(), "taken once");
     }
 
     /// Tab unlocks as it goes down, so no hold is started: still held, it does not

@@ -1,13 +1,107 @@
-//! Security: a read-only look at what this device leaves open.
+//! Security: when the device locks by itself, and a read-only look at what this
+//! device leaves open.
 //!
-//! The status checks start programs and one of them costs a password check, so they
-//! run on a thread and are kept a while.
+//! The lock settings are read on every turn of the loop, so they live in memory and
+//! are written through to the user's prefs. The status checks start programs and
+//! one of them costs a password check, so they run on a thread and are kept a while.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use flipper_ui::xdg::{read_pref, write_pref};
+
+/// Idle times that lock, in seconds; 0 is never.
+pub const AUTO_LOCK_STEPS: [u32; 5] = [0, 60, 300, 900, 1800];
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+struct Settings {
+    auto_lock: u32,
+    at_boot: bool,
+}
+
+fn parse_settings(auto: Option<String>, boot: Option<String>) -> Settings {
+    let auto_lock = auto
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|s| AUTO_LOCK_STEPS.contains(s))
+        .unwrap_or(0);
+    let at_boot = boot.is_some_and(|s| s.trim() == "on");
+    Settings { auto_lock, at_boot }
+}
+
+static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
+
+fn settings() -> Settings {
+    let mut held = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    *held.get_or_insert_with(|| parse_settings(read_pref("lock_auto"), read_pref("lock_boot")))
+}
+
+fn change(edit: impl FnOnce(&mut Settings)) -> Settings {
+    let mut next = settings();
+    edit(&mut next);
+    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
+    let _ = write_pref("lock_auto", &format!("{}\n", next.auto_lock));
+    let _ = write_pref("lock_boot", if next.at_boot { "on\n" } else { "off\n" });
+    next
+}
+
+pub fn auto_lock_secs() -> u32 {
+    settings().auto_lock
+}
+
+fn step_in(steps: &[u32], cur: u32, up: bool) -> u32 {
+    if up {
+        steps.iter().copied().find(|&s| s > cur).unwrap_or(cur)
+    } else {
+        steps.iter().rev().copied().find(|&s| s < cur).unwrap_or(cur)
+    }
+}
+
+pub fn step_auto_lock(up: bool) -> bool {
+    let cur = auto_lock_secs();
+    let next = step_in(&AUTO_LOCK_STEPS, cur, up);
+    if next == cur {
+        return false;
+    }
+    change(|s| s.auto_lock = next);
+    true
+}
+
+/// Ok on the row: on to the next, and from the last back to Off.
+pub fn cycle_auto_lock() -> bool {
+    let cur = auto_lock_secs();
+    let next = step_in(&AUTO_LOCK_STEPS, cur, true);
+    change(|s| s.auto_lock = if next == cur { 0 } else { next });
+    true
+}
+
+pub fn auto_lock_status() -> String {
+    let label = match auto_lock_secs() {
+        0 => "OFF".to_string(),
+        s if s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    };
+    format!("< {label} >")
+}
+
+pub fn auto_lock_ends() -> (bool, bool) {
+    let s = auto_lock_secs();
+    (s == 0, s == *AUTO_LOCK_STEPS.last().unwrap())
+}
+
+pub fn lock_at_boot() -> bool {
+    settings().at_boot
+}
+
+pub fn toggle_lock_at_boot() {
+    change(|s| s.at_boot = !s.at_boot);
+}
+
+pub fn lock_at_boot_status() -> String {
+    if lock_at_boot() { "< ON >" } else { "< OFF >" }.into()
+}
 
 // ── The password ────────────────────────────────────────────────────────────
 
@@ -261,6 +355,25 @@ pub fn item_status(item: Item) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_default_to_todays_behaviour() {
+        let s = parse_settings(None, None);
+        assert_eq!(s, Settings { auto_lock: 0, at_boot: false });
+        let s = parse_settings(Some("300\n".into()), Some("on".into()));
+        assert_eq!(s, Settings { auto_lock: 300, at_boot: true });
+        // A time the menu cannot show is no time at all.
+        assert_eq!(parse_settings(Some("17".into()), None).auto_lock, 0);
+    }
+
+    #[test]
+    fn auto_lock_steps_stop_at_the_ends() {
+        assert_eq!(step_in(&AUTO_LOCK_STEPS, 0, false), 0);
+        assert_eq!(step_in(&AUTO_LOCK_STEPS, 0, true), 60);
+        assert_eq!(step_in(&AUTO_LOCK_STEPS, 900, true), 1800);
+        assert_eq!(step_in(&AUTO_LOCK_STEPS, 1800, true), 1800);
+        assert_eq!(step_in(&AUTO_LOCK_STEPS, 300, false), 60);
+    }
 
     #[test]
     fn sshd_takes_the_first_value_and_follows_includes_in_place() {

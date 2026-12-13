@@ -211,6 +211,10 @@ pub enum Act {
     Backlight,
     LcdTimeout,
     LockScreen,
+    /// `Security -> Auto-Lock`: how long unused before the device locks.
+    AutoLock,
+    /// `Security -> Lock at Boot`.
+    LockAtBoot,
     Audio,
     Rail(cz::Rail),
     UsbGadget,
@@ -318,6 +322,8 @@ pub enum Stat {
     Package(usize),
     Modem,
     DebugMode,
+    AutoLock,
+    LockAtBoot,
     /// A line of the Security menu's status part.
     Security(super::security::Item),
 }
@@ -523,6 +529,8 @@ pub static SECURITY: Menu = Menu {
     title: "Security",
     rows: &[
         Row { label: "Lock Now", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
+        Row { label: "Auto-Lock", icon: 31, frames: 1, stat: Stat::AutoLock, act: Act::AutoLock },
+        Row { label: "Lock at Boot", icon: 20, frames: 1, stat: Stat::LockAtBoot, act: Act::LockAtBoot },
         Row { label: "Login Password", icon: 25, frames: 1, stat: Stat::Security(super::security::Item::Password), act: Act::Nothing },
         Row { label: "sudo", icon: 22, frames: 1, stat: Stat::Security(super::security::Item::Sudo), act: Act::Nothing },
         Row { label: "SSH", icon: 16, frames: 1, stat: Stat::Security(super::security::Item::Ssh), act: Act::Nothing },
@@ -677,6 +685,8 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::Editor(i) => super::text_editor::row_status(*i),
         Stat::Package(i) => super::packages::row_status(*i),
         Stat::Modem => String::new(),
+        Stat::AutoLock => super::security::auto_lock_status(),
+        Stat::LockAtBoot => super::security::lock_at_boot_status(),
         Stat::Security(item) => super::security::item_status(*item),
     }
 }
@@ -685,6 +695,7 @@ fn row_ends(stat: &Stat) -> (bool, bool) {
     match stat {
         Stat::Backlight => cz::backlight_ends(),
         Stat::LcdTimeout => cz::lcd_timeout_ends(),
+        Stat::AutoLock => super::security::auto_lock_ends(),
         Stat::Audio => flipper_ui::audio::ends(),
         _ => (false, false),
     }
@@ -697,7 +708,9 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
     let right = rows(menu)
         .get(selected.max(0) as usize)
         .map(|r| match r.act {
-            Act::Airplane | Act::Rail(_) | Act::Stealth | Act::CapUart => "Toggle",
+            Act::Airplane | Act::Rail(_) | Act::Stealth | Act::CapUart | Act::LockAtBoot => {
+                "Toggle"
+            }
             Act::DesktopAudioSink => "Switch",
             // On `More...` it opens the picker rather than stepping on.
             Act::KbdLayout if cz::kbd_on_more() => "Search",
@@ -706,6 +719,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::AppScale
             | Act::Backlight
             | Act::LcdTimeout
+            | Act::AutoLock
             | Act::UsbGadget
             | Act::HdmiMode
             | Act::KbdLayout
