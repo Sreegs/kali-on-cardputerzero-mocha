@@ -26,6 +26,7 @@ gpu = []
 
 [dependencies]
 libc = "0.2"
+zeroize = "1.9"
 base64 = "0.22"
 png = "0.17"
 drm = { version = "0.14", optional = true }

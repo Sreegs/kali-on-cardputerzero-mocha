@@ -2,6 +2,8 @@
 //! upstream `flipctl-slint` event-loop code so 3-way merges stay clean.
 
 #[cfg(all(feature = "device", feature = "slint"))]
+pub mod auth;
+#[cfg(all(feature = "device", feature = "slint"))]
 pub mod backlight;
 #[cfg(feature = "slint")]
 pub mod desktop_hud;

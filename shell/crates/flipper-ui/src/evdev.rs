@@ -163,6 +163,7 @@ pub struct EvdevSource {
     /// `Opt+Tab` was pressed: the switcher's key in a terminal, which keeps `Tab`.
     alt_tab: bool,
     input_dir_mtime: Option<std::time::SystemTime>,
+    exclusive: bool,
     last_hotplug_check: Instant,
     buf: [u8; EVENT_SIZE * 32],
     ext: External,
@@ -284,6 +285,7 @@ impl EvdevSource {
             had_key_press: false,
             alt_tab: false,
             input_dir_mtime,
+            exclusive: false,
             last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
             ext: External::default(),
@@ -433,7 +435,29 @@ impl EvdevSource {
         Ok(found)
     }
 
+    /// A login prompt must never share key events with a terminal or a
+    /// background reader. Freeze the device set until the grab is released.
+    pub fn exclusive(&mut self) -> std::io::Result<Exclusive<'_>> {
+        if self.devices.is_empty() {
+            return Err(std::io::Error::other("Keyboard disconnected"));
+        }
+        self.exclusive = true;
+        let guard = Exclusive(self);
+        for device in &guard.0.devices {
+            grab(&device.file, true)?;
+        }
+        guard.0.swallow_wake_and_clear();
+        Ok(guard)
+    }
+
+    pub fn connected(&self) -> bool {
+        !self.devices.is_empty()
+    }
+
     fn refresh_hotplug(&mut self) {
+        if self.exclusive {
+            return;
+        }
         if self.last_hotplug_check.elapsed() < Duration::from_millis(1500) {
             return;
         }
@@ -1054,6 +1078,29 @@ impl EvdevSource {
     }
 }
 
+fn grab(file: &File, on: bool) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // Linux EVIOCGRAB = _IOW('E', 0x90, int). The argument is a flag.
+    const EVIOCGRAB: libc::c_ulong = 0x40044590;
+    if unsafe { libc::ioctl(file.as_raw_fd(), EVIOCGRAB, on as libc::c_int) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub struct Exclusive<'a>(pub &'a mut EvdevSource);
+
+impl Drop for Exclusive<'_> {
+    fn drop(&mut self) {
+        self.0.swallow_wake_and_clear();
+        self.0.buf.fill(0);
+        self.0.exclusive = false;
+        for device in &self.0.devices {
+            let _ = grab(&device.file, false);
+        }
+    }
+}
+
 impl InputSource for EvdevSource {
     fn poll(&mut self) -> Option<KeyEvent> {
         if self.queue.is_empty() {
@@ -1637,6 +1684,7 @@ mod tests {
             had_key_press: false,
             alt_tab: false,
             input_dir_mtime: None,
+            exclusive: false,
             last_hotplug_check: Instant::now(),
             buf: [0; EVENT_SIZE * 32],
             ext: External { owner_checked: Some(Instant::now()), ..External::default() },

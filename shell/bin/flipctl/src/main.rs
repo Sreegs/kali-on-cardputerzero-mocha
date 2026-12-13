@@ -12,6 +12,11 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [arg] = args.as_slice() {
+        if let Some(result) = flipper_ui::admin::askpass(arg) {
+            return if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        }
+    }
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let value =
         |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -640,6 +645,12 @@ mod detail {
             let Some(rx) = running.as_ref() else { return };
             loop {
                 match rx.try_recv() {
+                    Ok(Step::Failed(e)) if e == flipper_ui::admin::CANCELLED => {
+                        *self.step.borrow_mut() = None;
+                        *running = None;
+                        self.dirty.set(true);
+                        return;
+                    }
                     Ok(step) => {
                         if let Step::Working(now) = &step {
                             *self.last.borrow_mut() = now.clone();
@@ -4268,6 +4279,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         rx: std::sync::mpsc::Receiver<Step>,
     }
     let mut installing: Option<Installing> = None;
+    if matches!(sink, Some(PanelOut::Kms(_))) {
+        if let Err(e) = flipper_ui::admin::listen() {
+            eprintln!("sudo           local prompts unavailable: {e}");
+        }
+    }
     let mut uninstalling: Option<(String, std::sync::mpsc::Receiver<std::io::Result<()>>)> = None;
     // A key whose release belongs to nobody: the one that opened the deck.
     //
@@ -5159,6 +5175,43 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     }
 
     loop {
+        // A password belongs to a foreground panel action. A lost keyboard,
+        // screen lock or switch to another app cancels a pending request.
+        if let Some(request) = flipper_ui::admin::poll() {
+            let blocked = lock.locked
+                || lock.want_now
+                || cz.backlight.asleep()
+                || switcher.is_some()
+                || kb.is_some()
+                || (request.action == flipper_ui::admin::Action::Install && deps_detached);
+            #[cfg(feature = "wayland")]
+            let blocked = blocked || wl_front.is_some();
+            if let (false, Some(input), Some(sink)) = (blocked, input.as_mut(), sink.as_mut()) {
+                pending_input.clear();
+                pending_remote.clear();
+                #[cfg(feature = "remote")]
+                pending_remote_raw.clear();
+                press.cancel();
+                let Ok(keys) = input.exclusive() else {
+                    request.unavailable();
+                    continue;
+                };
+                cz::auth::Panel {
+                    screen: &screen,
+                    window: &window,
+                    input: keys.0,
+                    sink,
+                    backlight: &mut cz.backlight,
+                    lock: &mut lock,
+                    #[cfg(feature = "remote")]
+                    web: web.as_mut(),
+                }
+                .show(request, &mut frame)?;
+            } else {
+                request.cancel();
+            }
+        }
+
         // The app in front asked for the background: for Back on its first step, or,
         // when true, for an Esc it left, which lands on the home screen.
         #[cfg(feature = "wayland")]
@@ -6065,6 +6118,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     deps_log.extend(wrap_log(&line));
                 }
                 match done_rx.try_recv() {
+                    Ok(Err(why)) if why == flipper_ui::admin::CANCELLED => {
+                        if let Some(entry) = apps.get(idx as usize) {
+                            recents.close(&entry.name);
+                        }
+                        if !deps_detached {
+                            screen.set_screen(launched_from);
+                        }
+                        deps_missing = None;
+                        deps_log.clear();
+                    }
                     Ok(result) => {
                         if let Err(e) = &result {
                             eprintln!("app            install failed: {e}");
@@ -6272,7 +6335,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
 
-        if let Some((name, rx)) = &uninstalling {
+        if let Some((name, rx)) = uninstalling.as_ref().filter(|_| !lock.locked) {
             use std::sync::mpsc::TryRecvError;
             let ended = match rx.try_recv() {
                 Ok(res) => Some(res),
@@ -6314,6 +6377,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         dialog =
                             Some(Dialog { lines, left: "Back", right: "", act: DialogAct::None });
                     }
+                    Err(e) if e.to_string() == flipper_ui::admin::CANCELLED => dialog = None,
                     Err(e) => {
                         eprintln!("apps           {name} kept: {e}");
                         let words: Vec<String> =
@@ -8506,7 +8570,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 std::thread::Builder::new()
                                     .name("app-uninstall".into())
                                     .spawn(move || {
-                                        let _ = tx.send(app.uninstall());
+                                        let _ = tx.send(app.uninstall_from_panel());
                                     })
                                     .ok();
                                 uninstalling = Some((name.clone(), rx));

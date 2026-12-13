@@ -16,7 +16,6 @@
 //! flipctl laid them out as rows, cards, logs or a blitted canvas. It is gone, with
 //! the screens that drew it. An app that wants those widgets links them.
 
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -260,6 +259,16 @@ impl AppEntry {
     /// A script's folder is left alone: it is the user's Apps tree, and may hold
     /// other apps.
     pub fn uninstall(&self) -> std::io::Result<()> {
+        self.remove(false)
+    }
+
+    /// The panel and PIN-authenticated HTTPS App Deck may request a password.
+    /// Plain HTTP uses the noninteractive path above.
+    pub fn uninstall_from_panel(&self) -> std::io::Result<()> {
+        self.remove(true)
+    }
+
+    fn remove(&self, interactive: bool) -> std::io::Result<()> {
         if self.shipped() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -273,23 +282,25 @@ impl AppEntry {
                     "invalid package name",
                 ));
             }
-            let out = Command::new("sudo")
-                .args(["-n", "apt-get", "remove", "-y", "--", &deb.name])
-                .env("DEBIAN_FRONTEND", "noninteractive")
-                .stdin(Stdio::null())
-                .output()?;
-            if !out.status.success() {
-                let err_text = String::from_utf8_lossy(&out.stderr);
-                let out_text = String::from_utf8_lossy(&out.stdout);
-                let why = err_text
-                    .lines()
-                    .rev()
-                    .chain(out_text.lines().rev())
-                    .map(str::trim)
-                    .find(|l| !l.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("apt-get exited with {}", out.status));
-                return Err(std::io::Error::other(why));
+            let args = ["/usr/bin/apt-get", "remove", "-y", "--", &deb.name];
+            if interactive {
+                crate::admin::run(crate::admin::Action::Remove, &args, |_| {})
+                    .map_err(std::io::Error::other)?;
+            } else {
+                let out = Command::new("/usr/bin/sudo")
+                    .args(["-n", "--"])
+                    .args(args)
+                    .env("LC_ALL", "C")
+                    .stdin(Stdio::null())
+                    .output()?;
+                if !out.status.success() {
+                    let error = String::from_utf8_lossy(&out.stderr);
+                    return Err(std::io::Error::other(if error.contains("password is required") {
+                        "Remove this package in App Manager on the device.".to_string()
+                    } else {
+                        error.lines().last().unwrap_or("Package removal failed.").to_string()
+                    }));
+                }
             }
         } else {
             std::fs::remove_file(&self.bundle)?;
@@ -760,96 +771,25 @@ pub fn install(missing: &Missing, mut log: impl FnMut(String)) -> Result<(), Str
         // lists at all, and one that has sat for a while has stale ones, so the
         // install fails with "unable to locate package" for a package that is in
         // the archive. The cost is one round trip against a minute of installing.
-        log("apt-get update".into());
-        run_logged(
-            Command::new("sudo")
-                .args(["apt-get", "update"])
-                .env("DEBIAN_FRONTEND", "noninteractive"),
-            &mut log,
-        )?;
+        if !missing.apt.iter().all(|p| valid_deb_name(p)) {
+            return Err("Invalid package name".into());
+        }
         log(format!("apt: {}", missing.apt.join(" ")));
-        run_logged(
-            Command::new("sudo")
-                .args(["apt-get", "install", "-y", "--no-install-recommends"])
-                .args(&missing.apt)
-                // Non-interactive: a package that stops to ask a question would
-                // hang here with nobody able to answer it.
-                .env("DEBIAN_FRONTEND", "noninteractive"),
-            &mut log,
-        )?;
+        // One approval for the whole transaction. Package names are positional
+        // arguments, never interpolated into the shell program.
+        let mut args = vec![
+            "/bin/sh",
+            "-ec",
+            r#"export DEBIAN_FRONTEND=noninteractive
+/usr/bin/apt-get update
+exec /usr/bin/apt-get install -y --no-install-recommends -- "$@""#,
+            "cz-install",
+        ];
+        args.extend(missing.apt.iter().map(String::as_str));
+        crate::admin::run(crate::admin::Action::Install, &args, &mut log)?;
     }
     log("done".into());
     Ok(())
-}
-
-/// Read one of a child's pipes on a thread, a line at a time, onto a shared channel.
-///
-/// Generic because stdout and stderr are different types and this is the same job
-/// twice.
-fn pump<R: std::io::Read + Send + 'static>(
-    pipe: Option<R>,
-    is_err: bool,
-    tx: &std::sync::mpsc::Sender<(bool, String)>,
-) {
-    let Some(pipe) = pipe else { return };
-    let tx = tx.clone();
-    std::thread::spawn(move || {
-        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-            if tx.send((is_err, line)).is_err() {
-                return;
-            }
-        }
-    });
-}
-
-/// Run a command, passing each output line to `log`, and fail on a non-zero exit.
-pub(crate) fn run_logged(cmd: &mut Command, log: &mut impl FnMut(String)) -> Result<(), String> {
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        // Name the program. Without it a missing curl or an unavailable sudo reads
-        // as "cannot start: No such file or directory (os error 2)" on a log screen
-        // with no other context, which says nothing about what to install.
-        .map_err(|e| format!("cannot start {}: {e}", cmd.get_program().to_string_lossy()))?;
-
-    // Both pipes, on threads of their own, onto one channel. stderr is where the
-    // interesting output is: apt reports its problems there, so collecting it to
-    // print at the end left the screen still for the length of an install. A reader
-    // per pipe also means neither can fill and block the other.
-    let (tx, lines) = std::sync::mpsc::channel::<(bool, String)>();
-    pump(child.stdout.take(), false, &tx);
-    pump(child.stderr.take(), true, &tx);
-    // The loop below ends when every sender is gone, so this one cannot be held.
-    drop(tx);
-
-    // The last of stderr, for the message a failure ends with.
-    const TAIL: usize = 20;
-    let mut tail: Vec<String> = Vec::new();
-    for (is_err, line) in lines {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if is_err {
-            if tail.len() == TAIL {
-                tail.remove(0);
-            }
-            tail.push(line.clone());
-        }
-        log(line);
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(tail
-            .iter()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| format!("exited with {status}")))
-    }
 }
 
 #[cfg(test)]
@@ -958,14 +898,22 @@ mod tests {
         assert_eq!(human_size(1_400_000), "1.3 MB");
     }
 
-    /// A program that is not there says which one, since the log screen is all
-    /// the context there is.
     #[test]
-    fn a_missing_program_is_named() {
-        let mut log = |_: String| {};
-        let err = run_logged(&mut Command::new("definitely-not-a-program"), &mut log)
-            .expect_err("it cannot start");
-        assert!(err.starts_with("cannot start definitely-not-a-program:"), "{err}");
+    fn reject_invalid_package_names_before_requesting_approval() {
+        for name in ["--help", "pkg other", "../local.deb", "pkg;true"] {
+            let missing = Missing { apt: vec![name.into()] };
+            assert_eq!(
+                install(&missing, |_| panic!("unexpected install")),
+                Err("Invalid package name".into())
+            );
+            let app = AppEntry {
+                deb_pkg: Some(DebMeta { name: name.into(), ..Default::default() }),
+                ..Default::default()
+            };
+            for result in [app.uninstall(), app.uninstall_from_panel()] {
+                assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+            }
+        }
     }
 
     #[test]

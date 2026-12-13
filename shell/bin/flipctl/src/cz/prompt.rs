@@ -11,6 +11,7 @@ use flipper_ui::{
 pub enum Kind {
     Ip(ip::Field, ip::Version),
     Password { retry: Option<&'static str> },
+    Admin { action: flipper_ui::admin::Action, retry: bool },
     Pin,
     Text,
 }
@@ -44,7 +45,7 @@ impl Reveal {
 
 impl Kind {
     pub fn secret(self) -> bool {
-        matches!(self, Self::Password { .. } | Self::Pin)
+        matches!(self, Self::Password { .. } | Self::Pin | Self::Admin { .. })
     }
 
     /// The key handler and the Enter keycap must always agree.
@@ -53,7 +54,11 @@ impl Kind {
             Self::Ip(field, v) => field.warning(v, text),
             Self::Pin => super::kvm_pin::warning(text),
             Self::Password { .. } => wifi::passphrase_warning(text),
-            Self::Text => "",
+            Self::Admin { .. } if text.is_empty() => "Enter a password.",
+            Self::Admin { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
+                "Password too long."
+            }
+            Self::Admin { .. } | Self::Text => "",
         }
     }
 
@@ -70,6 +75,14 @@ impl Kind {
                     format!("{count} characters. Use 8 to 63.")
                 };
                 (Screen::Wifi, if retry.is_some() { "Retry" } else { "Join" }, "Password", hint)
+            }
+            Self::Admin { action, retry } => {
+                let hint = if retry && count == 0 {
+                    "Incorrect password. Try again."
+                } else {
+                    "Enter your login password."
+                };
+                (Screen::Menu, action.labels().1, "Password", hint.into())
             }
             Self::Pin => {
                 let hint = if count == 0 {
@@ -157,6 +170,17 @@ mod tests {
         password.apply(&screen, &input, Reveal::Masked, true);
         assert!(!screen.get_kb_warning().is_empty());
         assert!(!screen.get_kb_hint().starts_with("Wrong password"));
+        let login = Kind::Admin { action: flipper_ui::admin::Action::Reboot, retry: true };
+        let mut field = TextInput::draft("Reboot device", "");
+        login.apply(&screen, &field, Reveal::Masked, true);
+        assert!(screen.get_kb_hint().starts_with("Incorrect password"));
+        assert_eq!(screen.get_kb_verb(), "Reboot");
+        assert!(!screen.get_kb_warning().is_empty());
+        field.type_char('é');
+        login.apply(&screen, &field, Reveal::Masked, true);
+        assert_eq!(screen.get_kb_text(), "*");
+        assert!(screen.get_kb_warning().is_empty());
+        assert!(!screen.get_kb_hint().starts_with("Incorrect password"));
         let pin = TextInput::draft("Set PIN", "004219");
         Kind::Pin.apply(&screen, &pin, Reveal::Masked, true);
         assert_eq!(screen.get_kb_text(), "******");

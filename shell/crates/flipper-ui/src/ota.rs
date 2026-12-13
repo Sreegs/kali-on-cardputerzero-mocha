@@ -185,27 +185,25 @@ pub fn list(all: bool) -> Result<Listing, String> {
 /// Install `build`; with `force`, whether or not it is newer.
 pub fn update(build: u32, force: bool, tx: &Sender<Step>) {
     let ota_bin = crate::xdg::cz_bin_str("cz-ota");
-    let mut cmd = Command::new("sudo");
-    cmd.args(["-n", &ota_bin, "--progress", "--from-ui"]);
+    let number = build.to_string();
+    let mut args = vec![ota_bin.as_str(), "--progress", "--from-ui"];
     if force {
-        cmd.arg("--force");
+        args.push("--force");
     }
-    cmd.arg(build.to_string());
-    run_cmd(&mut cmd, tx);
+    args.push(&number);
+    run_cmd(crate::admin::Action::Update, &args, tx);
 }
 
 /// Put the kept build back.
 pub fn rollback(tx: &Sender<Step>) {
     let _ = tx.send(Step::Working(Progress::single("Restore previous version")));
     let ota_bin = crate::xdg::cz_bin_str("cz-ota");
-    let mut cmd = Command::new("sudo");
-    cmd.args(["-n", &ota_bin, "--rollback", "--from-ui"]);
-    run_cmd(&mut cmd, tx);
+    run_cmd(crate::admin::Action::Rollback, &[&ota_bin, "--rollback", "--from-ui"], tx);
 }
 
-fn run_cmd(cmd: &mut Command, tx: &Sender<Step>) {
+fn run_cmd(action: crate::admin::Action, args: &[&str], tx: &Sender<Step>) {
     let mut now = Progress::single("Starting");
-    let result = crate::app::run_logged(cmd, &mut |line: String| {
+    let result = crate::admin::run(action, args, |line: String| {
         if let Some((pct, detail)) = parse_progress(&line) {
             now.percent = pct;
             now.detail = detail;
