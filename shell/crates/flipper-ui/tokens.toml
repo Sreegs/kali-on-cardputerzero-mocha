@@ -387,6 +387,14 @@ drop_pick_text_dy   = 1
 drop_pick_sel_h     = 15
 drop_pick_sel_inset = 1
 drop_rule_pad_x     = 5
+# A menu row's dropdown (CZ): a framed list over the row's value, one band per option.
+menu_drop_item_h    = 15
+menu_drop_pad       = 2     # frame to the bands
+menu_drop_check_x   = 5     # the in-use mark, from the frame's left edge
+menu_drop_text_x    = 17    # past the mark
+menu_drop_pad_r     = 8
+menu_drop_min_w     = 72
+menu_drop_gap       = 1     # between the frame and the selector, and the drill-in bar
 app_bar_h           = 16
 app_bar_icon_x      = 2
 app_bar_icon_w      = 14

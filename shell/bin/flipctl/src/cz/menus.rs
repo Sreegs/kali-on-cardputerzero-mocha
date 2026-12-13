@@ -167,6 +167,7 @@ pub fn apply_menu(screen: &Root, menu: &'static Menu, net: &flipper_ui::net::Net
                 bar: false,
                 bar_fill: 0.0,
                 bar_text_x: 0.0,
+                drill: false,
             }
         })
         .collect();

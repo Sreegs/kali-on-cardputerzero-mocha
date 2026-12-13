@@ -1,0 +1,121 @@
+// A menu row's dropdown: a framed list opened on the row's value, from a row that
+// carries the drill-in bar.
+//
+// One background for the whole list rather than a chip per option: the frame is
+// the popup's, with its drop shadow. The option the selector is on wears the menu
+// list's own selector, fill and outline, so it reads as the list's selection does.
+// The option in use carries a check mark, so the list says both what is set and
+// what Ok would set.
+//
+// Everything else on the screen fades behind the dialogs' wash, all but the row
+// the dropdown belongs to: the wash stops at that row's selector, on all four
+// sides, so the row and its drill-in bar stay as the list drew them.
+//
+// Placed by `cz::dropdown::layout`, which measures the options in this face.
+import { FlipperTheme } from "@theme";
+import { SelectorFrame } from "frame.slint";
+
+export struct MenuDropItem {
+    text: string,
+    // The value in use.
+    current: bool,
+}
+
+export component MenuDrop inherits Rectangle {
+    in property <length> frame_x;
+    in property <length> frame_y;
+    in property <length> frame_w;
+    in property <[MenuDropItem]> items;
+    in property <int> selected;
+    // The row's selector, shadow included: the box the wash leaves clear.
+    in property <length> row_x;
+    in property <length> row_y;
+    in property <length> row_w;
+    in property <length> row_h;
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: root.row_y;
+        background: FlipperTheme.white.with-alpha(FlipperTheme.overlay_alpha);
+    }
+    Rectangle {
+        x: 0;
+        y: root.row_y + root.row_h;
+        width: 100%;
+        height: root.height - root.row_y - root.row_h;
+        background: FlipperTheme.white.with-alpha(FlipperTheme.overlay_alpha);
+    }
+    Rectangle {
+        x: 0;
+        y: root.row_y;
+        width: root.row_x;
+        height: root.row_h;
+        background: FlipperTheme.white.with-alpha(FlipperTheme.overlay_alpha);
+    }
+    Rectangle {
+        x: root.row_x + root.row_w;
+        y: root.row_y;
+        width: root.width - root.row_x - root.row_w;
+        height: root.row_h;
+        background: FlipperTheme.white.with-alpha(FlipperTheme.overlay_alpha);
+    }
+
+    property <length> frame_h: root.items.length * FlipperTheme.menu_drop_item_h
+        + 2 * FlipperTheme.menu_drop_pad;
+
+    SelectorFrame {
+        x: root.frame_x;
+        y: root.frame_y;
+        frame_w: root.frame_w;
+        frame_h: root.frame_h;
+        filled: true;
+        stroke: true;
+        shadow: true;
+        fill_color: FlipperTheme.white;
+        stroke_color: FlipperTheme.black;
+    }
+
+    // Inside the popup's stroke: the menu selector at the option's size, without
+    // the drop shadow, which belongs to the popup here.
+    SelectorFrame {
+        x: root.frame_x + FlipperTheme.menu_drop_pad;
+        y: root.frame_y + FlipperTheme.menu_drop_pad
+            + root.selected * FlipperTheme.menu_drop_item_h;
+        frame_w: root.frame_w - 2 * FlipperTheme.menu_drop_pad;
+        frame_h: FlipperTheme.menu_drop_item_h;
+        filled: true;
+        stroke: true;
+        shadow: false;
+    }
+
+    for item[i] in root.items: Rectangle {
+        x: root.frame_x;
+        y: root.frame_y + FlipperTheme.menu_drop_pad + i * FlipperTheme.menu_drop_item_h;
+        width: root.frame_w;
+        height: FlipperTheme.menu_drop_item_h;
+        background: transparent;
+
+        if item.current: Image {
+            x: FlipperTheme.menu_drop_check_x;
+            y: (FlipperTheme.menu_drop_item_h - 9px) / 2;
+            width: 9px;
+            height: 9px;
+            source: @image-url("../assets/icons/check_9x9px.png");
+            colorize: FlipperTheme.black;
+        }
+        Text {
+            x: FlipperTheme.menu_drop_text_x;
+            y: 2px;
+            text: item.text;
+            font-size: 16px;
+            font-family: "HaxrCorp 4090";
+            color: FlipperTheme.black;
+        }
+    }
+}

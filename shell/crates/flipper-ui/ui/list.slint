@@ -7,6 +7,7 @@ import { FlipperTheme } from "@theme";
 import { SelectorFrame, SoftBar } from "frame.slint";
 import { StatusBar, PanelStatus } from "statusbar.slint";
 import { SplitText } from "dropdown.slint";
+import { CardChevron } from "card.slint";
 
 // A menu row's icon by number, shared with the windows a row opens.
 export global MenuIcons {
@@ -84,6 +85,10 @@ export struct ListItem {
     bar: bool,
     bar_fill: length,
     bar_text_x: length,
+    // The row opens something of its own, a dropdown of its values: selected, it
+    // carries the drill-in bar the Wi-Fi page's rows do, and the status moves left
+    // of it.
+    drill: bool,
 }
 
 // The "< value >" status of an adjustable row.
@@ -228,6 +233,7 @@ component MenuLine inherits Rectangle {
     in property <bool> bar;
     in property <length> bar_fill;
     in property <length> bar_text_x;
+    in property <bool> drill;
     // Pressed is the one state that overrides it: the row is filled with ink, and
     // grey on black is not a quieter label, it is an unreadable one.
     property <color> status_color: root.pressed
@@ -294,7 +300,8 @@ component MenuLine inherits Rectangle {
     if root.chevrons == 0 && !root.bar: Text {
         // See the note in statusbar.slint: the prototype's textWidth is one less
         // than Slint's measured width.
-        x: root.width - FlipperTheme.status_pad_r - (self.width - 1px);
+        x: root.width - FlipperTheme.status_pad_r - (self.width - 1px)
+            - (root.drill && root.active ? FlipperTheme.card_chevron_w : 0px);
         y: FlipperTheme.text_draw_y;
         text: root.status;
         font-size: 16px;
@@ -508,6 +515,22 @@ export component MenuBody inherits Rectangle {
         background: root.pressed ? FlipperTheme.press_bg : FlipperTheme.sel_bg;
     }
 
+    // The drill-in bar of a row that opens a dropdown, under the outline as the
+    // Wi-Fi page draws it.
+    if root.selected >= 0 && root.selected < root.items.length
+        && root.items[root.selected].drill: Rectangle {
+        x: FlipperTheme.selector_x;
+        y: root.selector_y;
+        width: root.selector_w;
+        height: root.sel_h;
+        background: transparent;
+
+        CardChevron {
+            frame_w: root.selector_w;
+            frame_h: root.sel_h;
+        }
+    }
+
     // Rows, stacked flush with a one-pixel divider between adjacent pairs.
     //
     // Only the viewport's worth is drawn, and positioned by `i - scroll`. Drawing
@@ -554,6 +577,7 @@ export component MenuBody inherits Rectangle {
             bar: item.bar;
             bar_fill: item.bar_fill;
             bar_text_x: item.bar_text_x;
+            drill: item.drill;
             arrow_pressed: i == root.selected ? root.arrow_pressed : 0;
         }
 

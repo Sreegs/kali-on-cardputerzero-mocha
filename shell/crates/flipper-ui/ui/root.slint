@@ -19,7 +19,9 @@ import { StatusBar } from "statusbar.slint";
 import { FieldPrompt } from "keyboard.slint";
 import { SwitcherBody, SwitchCard } from "switcher.slint";
 import { CardsBody, CardItem } from "card.slint";
+import { MenuDrop, MenuDropItem } from "menu_drop.slint";
 
+export { MenuDropItem }
 export { FlipperTheme, ListItem, IdleLine, DetailRow, EthLink, EthDetailRow, WifiRow, WifiNetRow, WifiDetailRow, ModemRun, ModemItem, SwitchCard, CardItem }
 
 // Idle is the root. The menu opens over it and the app list over that. There are no
@@ -246,6 +248,18 @@ export component Root inherits Window {
     in property <string> modal_left;
     in property <string> modal_right;
     in property <int> modal_pressed_slot: -1;
+
+    // A dropdown open under the selected menu row, placed by `cz::dropdown`.
+    in property <bool> drop_open;
+    in property <length> drop_x;
+    in property <length> drop_y;
+    in property <length> drop_w;
+    in property <[MenuDropItem]> drop_items;
+    in property <int> drop_selected;
+    in property <length> drop_row_x;
+    in property <length> drop_row_y;
+    in property <length> drop_row_w;
+    in property <length> drop_row_h;
 
     idle := IdleBody {
         visible: root.screen == Screen.idle;
@@ -547,6 +561,18 @@ export component Root inherits Window {
         title: root.text_page_title;
         body: root.text_page_body;
         icon: root.text_page_icon;
+    }
+
+    if root.drop_open: MenuDrop {
+        frame_x: root.drop_x;
+        frame_y: root.drop_y;
+        frame_w: root.drop_w;
+        items: root.drop_items;
+        selected: root.drop_selected;
+        row_x: root.drop_row_x;
+        row_y: root.drop_row_y;
+        row_w: root.drop_row_w;
+        row_h: root.drop_row_h;
     }
 
     if root.modal_lines.length > 0: Modal {

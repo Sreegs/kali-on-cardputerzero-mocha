@@ -3414,6 +3414,7 @@ fn apply_app_list(
                 bar: false,
                 bar_fill: 0.0,
                 bar_text_x: 0.0,
+                drill: false,
             }
         })
         .collect();

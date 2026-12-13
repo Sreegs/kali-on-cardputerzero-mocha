@@ -412,6 +412,7 @@ macro_rules! pages {
                                     bar: bar.is_some(),
                                     bar_fill: bar.as_ref().map_or(0.0, |b| b.fill_w as f32),
                                     bar_text_x: bar.as_ref().map_or(0.0, |b| b.text_x as f32),
+                                    drill: false,
                                 }
                             })
                             .collect::<Vec<_>>(),
