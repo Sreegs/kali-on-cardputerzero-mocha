@@ -10,6 +10,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = ROOT / "overlays/etc/sudoers.d/czctl-helpers"
 JACK = ROOT / "deck/packaging/sudoers.d/cz-jack"
+INSTALLER = ROOT / "installer/libexec/kali-cz-engine.sh"
+BOOT_RULE = next(line for line in INSTALLER.read_text().splitlines(True) if line.startswith("%sudo "))
 CONVERTER = shutil.which("cvtsudoers.ws") or shutil.which("cvtsudoers")
 
 # Also used for sudo -ll checks on the device. Each command represents a real
@@ -87,9 +89,34 @@ class Sudoers(unittest.TestCase):
     def test_standalone_rules(self):
         jack = commands(JACK.read_text().replace("@USER@", "kali"))
         self.assertEqual(jack, [r for r in commands(POLICY.read_text()) if r.startswith("/usr/bin/cz-jack-guard ")])
+        self.assertEqual(commands(BOOT_RULE), [f'{d}/cz-boot-stock ""' for d in ("/usr/bin", "/usr/local/bin")])
 
 
 class Updates(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("visudo"), "requires visudo")
+    def test_only_migrate_stock_dual_boot_grant(self):
+        hook = (ROOT / "scripts/migrate-boot-stock-sudoers.sh").read_text()
+        self.assertEqual(hook.count("/etc/sudoers.d/"), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            rule = Path(directory) / "cz-boot-stock"
+
+            def migrate():
+                subprocess.run(["bash", "-c", hook.replace("/etc/sudoers.d/", "./")],
+                               cwd=directory, check=True)
+
+            migrate()
+            self.assertFalse(rule.exists())
+            legacy = f"%sudo ALL=(root) NOPASSWD: /usr/bin/{rule.name}, /usr/local/bin/{rule.name}\n"
+            rule.write_text(legacy + "# local\n")
+            migrate()
+            self.assertEqual(rule.read_text(), legacy + "# local\n")
+            rule.write_text(legacy)
+            migrate()
+            self.assertEqual(rule.read_text(), BOOT_RULE)
+            self.assertEqual(rule.stat().st_mode & 0o777, 0o440)
+            migrate()
+            self.assertEqual(rule.read_text(), BOOT_RULE)
+
     def test_panel_requires_signed_ota(self):
         # Exercise the real flag parser with a development default, stopping
         # before any downloads, privilege checks or writes.

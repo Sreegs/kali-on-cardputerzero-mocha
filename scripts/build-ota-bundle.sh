@@ -770,6 +770,7 @@ else
     /run/cz-ota-slim.sh || true
 fi
 POSTEOF
+cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 chmod 755 "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 
 install -d -m 755 "$PAYLOAD/usr/share/czctl/ota-tools/defaults"

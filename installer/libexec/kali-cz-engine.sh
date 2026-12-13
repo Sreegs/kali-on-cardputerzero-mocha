@@ -488,7 +488,7 @@ EOF
 
     mkdir -p "$WORK/kali_root/etc/sudoers.d"
     cat > "$WORK/kali_root/etc/sudoers.d/cz-boot-stock" <<'EOF'
-%sudo ALL=(root) NOPASSWD: /usr/bin/cz-boot-stock, /usr/local/bin/cz-boot-stock
+%sudo ALL=(root) CWD=/ NOPASSWD: NOSETENV: /usr/bin/cz-boot-stock "", /usr/local/bin/cz-boot-stock ""
 EOF
     chmod 0440 "$WORK/kali_root/etc/sudoers.d/cz-boot-stock"
 

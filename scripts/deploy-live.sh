@@ -754,6 +754,7 @@ systemctl stop fb_load.service 2>/dev/null || true
 /usr/bin/cz-ui-mode status
 free -m | awk 'NR==1 || NR==2 {print}'
 REMOTE
+cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" >> "$TMP_BUNDLE/_deploy_remote.sh"
 chmod 755 "$TMP_BUNDLE/_deploy_remote.sh"
 chmod -R go-w "$TMP_BUNDLE"
 chmod 0440 "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
