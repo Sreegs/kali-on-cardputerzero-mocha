@@ -68,6 +68,16 @@ pub fn row_status(stat: &Stat) -> Option<String> {
         Stat::WebKvm if on() => Some("< USB >".into()),
         Stat::KvmPin if on() => Some("482910".into()),
         Stat::Ethernet if on() => Some("Connected (USB)".into()),
+        Stat::Security(item) if on() => Some(
+            match item {
+                super::security::Item::Password => "Changed",
+                super::security::Item::Sudo => "Asks password",
+                super::security::Item::Ssh => "Keys only",
+                super::security::Item::WebKvm => "USB / HTTPS + PIN",
+                super::security::Item::Usb => "NET",
+            }
+            .into(),
+        ),
         _ => None,
     }
 }

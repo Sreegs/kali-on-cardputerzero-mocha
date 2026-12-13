@@ -318,6 +318,8 @@ pub enum Stat {
     Package(usize),
     Modem,
     DebugMode,
+    /// A line of the Security menu's status part.
+    Security(super::security::Item),
 }
 
 pub struct Row {
@@ -514,6 +516,21 @@ pub static PACKAGES: Menu = Menu {
     ],
 };
 
+/// How the device locks, and what it leaves open. The status rows only report;
+/// what changes them comes in later rows of its own.
+#[rustfmt::skip]
+pub static SECURITY: Menu = Menu {
+    title: "Security",
+    rows: &[
+        Row { label: "Lock Now", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
+        Row { label: "Login Password", icon: 25, frames: 1, stat: Stat::Security(super::security::Item::Password), act: Act::Nothing },
+        Row { label: "sudo", icon: 22, frames: 1, stat: Stat::Security(super::security::Item::Sudo), act: Act::Nothing },
+        Row { label: "SSH", icon: 16, frames: 1, stat: Stat::Security(super::security::Item::Ssh), act: Act::Nothing },
+        Row { label: "Web KVM", icon: 1, frames: 1, stat: Stat::Security(super::security::Item::WebKvm), act: Act::Nothing },
+        Row { label: "USB Gadget", icon: 13, frames: 1, stat: Stat::Security(super::security::Item::Usb), act: Act::Nothing },
+    ],
+};
+
 pub fn is_card_menu(menu: &'static Menu) -> bool {
     std::ptr::eq(menu, &KALI)
         || std::ptr::eq(menu, &DESKTOP)
@@ -547,6 +564,7 @@ pub static SETTINGS: Menu = Menu {
         Row { label: "LCD Backlight", icon: 8, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
         Row { label: "LCD Timeout", icon: 8, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
         Row { label: "Lock Screen", icon: 19, frames: 1, stat: Stat::None, act: Act::LockScreen },
+        Row { label: "Security", icon: 29, frames: 1, stat: Stat::None, act: Act::Sub(&SECURITY) },
         Row { label: "Stealth mode", icon: 19, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
         WEB_KVM_ENTRY,
         Row { label: "HDMI Desktop", icon: 8, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
@@ -659,6 +677,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::Editor(i) => super::text_editor::row_status(*i),
         Stat::Package(i) => super::packages::row_status(*i),
         Stat::Modem => String::new(),
+        Stat::Security(item) => super::security::item_status(*item),
     }
 }
 

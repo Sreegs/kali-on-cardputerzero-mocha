@@ -32,6 +32,8 @@ pub mod render_demo;
 #[cfg(feature = "slint")]
 pub mod search_engine;
 #[cfg(feature = "slint")]
+pub mod security;
+#[cfg(feature = "slint")]
 pub mod soft_keys;
 #[cfg(feature = "slint")]
 pub mod text_editor;

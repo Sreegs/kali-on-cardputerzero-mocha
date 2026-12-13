@@ -1,0 +1,298 @@
+//! Security: a read-only look at what this device leaves open.
+//!
+//! The status checks start programs and one of them costs a password check, so they
+//! run on a thread and are kept a while.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+// ── The password ────────────────────────────────────────────────────────────
+
+/// The login name of the user this runs as, from /etc/passwd.
+fn user_name() -> Option<String> {
+    // SAFETY: getuid cannot fail and touches no memory of ours.
+    let uid = unsafe { libc::getuid() }.to_string();
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        (fields.nth(1)? == uid).then(|| name.to_string())
+    })
+}
+
+/// Whether `secret` is this user's login password. It is cleared either way.
+///
+/// `unix_chkpwd` is the setgid helper pam_unix itself uses: it reads the shadow
+/// file for the calling user only, so no root and no PAM stack is needed here. The
+/// password goes over a pipe, never in argv or the environment.
+pub fn check_password(secret: &mut String) -> bool {
+    use std::io::Write;
+    let ok = (|| {
+        if secret.is_empty() || secret.len() > flipper_ui::admin::MAX_PASSWORD {
+            return false;
+        }
+        let Some(user) = user_name() else { return false };
+        let helper = ["/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd"]
+            .into_iter()
+            .find(|p| Path::new(p).exists());
+        let Some(helper) = helper else { return false };
+        let Ok(mut child) = Command::new(helper)
+            .args([user.as_str(), "nonull"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        if let Some(mut pipe) = child.stdin.take() {
+            let _ = pipe.write_all(secret.as_bytes());
+            let _ = pipe.write_all(&[0]);
+        }
+        child.wait().is_ok_and(|s| s.success())
+    })();
+    flipper_ui::admin::clear(secret);
+    ok
+}
+
+// ── Status ──────────────────────────────────────────────────────────────────
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Ssh {
+    Off,
+    /// Running, and it takes passwords.
+    Password,
+    /// Running, keys only.
+    Keys,
+}
+
+/// What a look at the device found. `None` is a check that could not tell.
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+pub struct Audit {
+    pub default_password: Option<bool>,
+    pub sudo_open: Option<bool>,
+    pub ssh: Option<Ssh>,
+}
+
+/// One row of the status part of the Security menu.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Item {
+    Password,
+    Sudo,
+    Ssh,
+    WebKvm,
+    Usb,
+}
+
+/// How long a look is good for. Each one is a failed login in the auth log once the
+/// password has been changed, so not every time the menu is drawn.
+const AUDIT_FRESH: Duration = Duration::from_secs(30);
+
+struct Held {
+    audit: Option<Audit>,
+    at: Option<Instant>,
+    running: bool,
+}
+
+static AUDIT: Mutex<Held> = Mutex::new(Held { audit: None, at: None, running: false });
+static AUDIT_DONE: AtomicU64 = AtomicU64::new(0);
+
+/// Counts finished looks, so the menu can be drawn again when one comes in.
+pub fn audit_generation() -> u64 {
+    AUDIT_DONE.load(Ordering::Relaxed)
+}
+
+/// The last look, and a new one started on a thread when that one is old.
+pub fn audit() -> Option<Audit> {
+    let mut held = AUDIT.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = held.at.is_none_or(|at| at.elapsed() >= AUDIT_FRESH);
+    if stale && !held.running {
+        held.running = true;
+        std::thread::spawn(|| {
+            let found = look();
+            let mut held = AUDIT.lock().unwrap_or_else(|e| e.into_inner());
+            held.audit = Some(found);
+            held.at = Some(Instant::now());
+            held.running = false;
+            AUDIT_DONE.fetch_add(1, Ordering::Relaxed);
+        });
+    }
+    held.audit
+}
+
+fn look() -> Audit {
+    let mut kali = String::from("kali");
+    let default_password =
+        Some(user_name().as_deref() == Some("kali") && check_password(&mut kali));
+    // Exactly the question: may this user run anything as root without a password.
+    let sudo_open = Command::new("/usr/bin/sudo")
+        .args(["-n", "--", "/usr/bin/true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()
+        .map(|s| s.success());
+    Audit { default_password, sudo_open, ssh: Some(ssh_state()) }
+}
+
+fn ssh_state() -> Ssh {
+    let running = ["ssh", "sshd"].iter().any(|unit| {
+        Command::new("systemctl")
+            .args(["is-active", "--quiet", unit])
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    if !running {
+        return Ssh::Off;
+    }
+    match sshd_setting(Path::new("/etc/ssh/sshd_config"), "passwordauthentication", 0) {
+        Some(v) if v.eq_ignore_ascii_case("no") => Ssh::Keys,
+        _ => Ssh::Password,
+    }
+}
+
+/// The first value sshd would take for `key`, following `Include` in place as sshd
+/// does. A `Match` block ends the search: what follows it depends on who connects.
+fn sshd_setting(path: &Path, key: &str, depth: u32) -> Option<String> {
+    if depth > 4 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    first_setting(&text, key, &mut |pattern| {
+        include_paths(pattern).into_iter().find_map(|p| sshd_setting(&p, key, depth + 1))
+    })
+}
+
+fn first_setting(
+    text: &str,
+    key: &str,
+    include: &mut dyn FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut words =
+            line.split(|c: char| c.is_whitespace() || c == '=').filter(|w| !w.is_empty());
+        let Some(word) = words.next() else { continue };
+        let word = word.to_ascii_lowercase();
+        if word == "match" {
+            return None;
+        }
+        if word == "include" {
+            for pattern in words {
+                if let Some(found) = include(pattern) {
+                    return Some(found);
+                }
+            }
+            continue;
+        }
+        if word == key {
+            return words.next().map(str::to_string);
+        }
+    }
+    None
+}
+
+/// The files an `Include` names: a path, or `dir/*.suffix`, sorted as sshd sorts them.
+fn include_paths(pattern: &str) -> Vec<std::path::PathBuf> {
+    let pattern =
+        if pattern.starts_with('/') { pattern.to_string() } else { format!("/etc/ssh/{pattern}") };
+    let path = Path::new(&pattern);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some(suffix) = name.strip_prefix('*') else { return vec![path.to_path_buf()] };
+    let Some(dir) = path.parent() else { return Vec::new() };
+    let mut found: Vec<_> = std::fs::read_dir(dir)
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(suffix))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
+/// What a status row says.
+pub fn item_status(item: Item) -> String {
+    use flipper_ui::leds::cz;
+    let audit = match item {
+        Item::Password | Item::Sudo | Item::Ssh => audit(),
+        _ => None,
+    };
+    let checking = || "Checking".to_string();
+    match item {
+        Item::Password => match audit.and_then(|a| a.default_password) {
+            Some(true) => "Default".into(),
+            Some(false) => "Changed".into(),
+            None => checking(),
+        },
+        Item::Sudo => match audit.and_then(|a| a.sudo_open) {
+            Some(true) => "No password".into(),
+            Some(false) => "Asks password".into(),
+            None => checking(),
+        },
+        Item::Ssh => match audit.and_then(|a| a.ssh) {
+            Some(Ssh::Off) => "OFF".into(),
+            Some(Ssh::Password) => "Password login".into(),
+            Some(Ssh::Keys) => "Keys only".into(),
+            None => checking(),
+        },
+        Item::WebKvm => match cz::web_kvm_status() {
+            "OFF" | "OFF (Stealth)" => "OFF".into(),
+            mode => format!("{} + PIN", super::menus::kvm_summary(mode)),
+        },
+        Item::Usb => match cz::usb_gadget_mode() {
+            "off" => "OFF".into(),
+            "mtp" => "MTP + serial".into(),
+            mode => mode.to_uppercase(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sshd_takes_the_first_value_and_follows_includes_in_place() {
+        let mut none = |_: &str| None;
+        let text =
+            "# PasswordAuthentication no\nPasswordAuthentication yes\nPasswordAuthentication no\n";
+        assert_eq!(
+            first_setting(text, "passwordauthentication", &mut none).as_deref(),
+            Some("yes")
+        );
+        let text = "Include /etc/ssh/sshd_config.d/*.conf\nPasswordAuthentication yes\n";
+        let mut dropin = |_: &str| Some("no".to_string());
+        assert_eq!(
+            first_setting(text, "passwordauthentication", &mut dropin).as_deref(),
+            Some("no")
+        );
+        assert_eq!(
+            first_setting(text, "passwordauthentication", &mut none).as_deref(),
+            Some("yes")
+        );
+        let text = "Match User guest\n  PasswordAuthentication no\n";
+        assert_eq!(first_setting(text, "passwordauthentication", &mut none), None);
+        let text = "passwordauthentication=no";
+        assert_eq!(first_setting(text, "passwordauthentication", &mut none).as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn an_empty_or_oversize_password_is_never_checked() {
+        let mut empty = String::new();
+        assert!(!check_password(&mut empty));
+        let mut long = "x".repeat(flipper_ui::admin::MAX_PASSWORD + 1);
+        assert!(!check_password(&mut long));
+        assert!(long.is_empty(), "cleared after the check");
+    }
+}

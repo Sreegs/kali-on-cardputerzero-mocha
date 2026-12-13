@@ -3761,6 +3761,7 @@ fn png(
             "web-kvm" | "kvm-pin" | "kvm-pin-edit" | "kvm-https" => &demo::WEB_KVM,
             "packages" => &demo::PACKAGES,
             "settings" => &demo::SETTINGS,
+            "security" => &demo::SECURITY,
             "idle" => {
                 screen.set_screen(Screen::Idle);
                 &demo::MAIN
@@ -4777,6 +4778,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         eprintln!("display        restored LCD backlight on startup");
     }
     let mut lock = cz::lock::Lock::default();
+    // The Security menu's status lines, drawn again when a fresh look comes in.
+    let mut security_seen = cz::security::audit_generation();
     // What the lock banner covers, put back by the unlock: the app in front and the
     // dialog.
     #[cfg(feature = "wayland")]
@@ -5743,6 +5746,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     cz.backlight.sleep();
                     eprintln!("display        LCD idle timeout ({timeout_s}s) -> backlight off");
                 }
+            }
+        }
+
+        // A fresh look at what the device leaves open: the Security menu shows it.
+        let seen = cz::security::audit_generation();
+        if seen != security_seen {
+            security_seen = seen;
+            if screen.get_screen() == Screen::Menu
+                && std::ptr::eq(stack.last().unwrap().0, &demo::SECURITY)
+            {
+                demo::apply_menu(&screen, &demo::SECURITY, &net_now);
+                window.request_redraw();
             }
         }
 
