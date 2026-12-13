@@ -413,17 +413,17 @@ pub static WEB_KVM: Menu = Menu {
     title: "Web KVM (:8899)",
     rows: &[
         Row { label: "Mode", icon: 1, frames: 1, stat: Stat::WebKvm, act: Act::WebKvm },
-        Row { label: "PIN", icon: 19, frames: 1, stat: Stat::KvmPin, act: Act::KvmPinSet },
-        Row { label: "New PIN", icon: 19, frames: 1, stat: Stat::KvmPinRotate, act: Act::KvmPinRotate },
-        Row { label: "Regenerate PIN", icon: 19, frames: 1, stat: Stat::None, act: Act::KvmPinNew },
+        Row { label: "PIN", icon: 25, frames: 1, stat: Stat::KvmPin, act: Act::KvmPinSet },
+        Row { label: "New PIN", icon: 26, frames: 1, stat: Stat::KvmPinRotate, act: Act::KvmPinRotate },
+        Row { label: "Regenerate PIN", icon: 27, frames: 1, stat: Stat::None, act: Act::KvmPinNew },
         #[cfg(feature = "remote")]
-        Row { label: "HTTPS", icon: 19, frames: 1, stat: Stat::KvmHttps, act: Act::KvmHttps(HttpsAction::Enable) },
+        Row { label: "HTTPS", icon: 28, frames: 1, stat: Stat::KvmHttps, act: Act::KvmHttps(HttpsAction::Enable) },
         #[cfg(feature = "remote")]
-        Row { label: "HTTPS", icon: 19, frames: 1, stat: Stat::KvmHttps, act: Act::KvmHttps(HttpsAction::Disable) },
+        Row { label: "HTTPS", icon: 29, frames: 1, stat: Stat::KvmHttps, act: Act::KvmHttps(HttpsAction::Disable) },
         #[cfg(feature = "remote")]
-        Row { label: "View fingerprint", icon: 17, frames: 1, stat: Stat::KvmCertificate, act: Act::KvmHttps(HttpsAction::Fingerprint) },
+        Row { label: "View fingerprint", icon: 24, frames: 1, stat: Stat::KvmCertificate, act: Act::KvmHttps(HttpsAction::Fingerprint) },
         #[cfg(feature = "remote")]
-        Row { label: "Regenerate certificate", icon: 19, frames: 1, stat: Stat::None, act: Act::KvmHttps(HttpsAction::Regenerate) },
+        Row { label: "Regenerate certificate", icon: 30, frames: 1, stat: Stat::None, act: Act::KvmHttps(HttpsAction::Regenerate) },
     ],
 };
 
