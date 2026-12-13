@@ -323,6 +323,13 @@ fn pin_auth_gates_stream_and_input_blocks_csrf_and_unbinds_on_drop() {
     }
     assert!(cookie.starts_with("cz_kvm="), "expected session cookie, got {cookie}");
 
+    // A valid HTTP login cannot receive or answer a password prompt.
+    assert!(view.offer_approval(flipper_ui::admin::Action::Reboot, false).is_none());
+    for endpoint in ["GET /sudo/events", "POST /sudo/answer", "POST /sudo/cancel"] {
+        let req = format!("{endpoint} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\nX-Forwarded-Proto: https\r\n\r\n");
+        assert!(request(addr, &req).0.contains("403"));
+    }
+
     // 5. Cross-origin POST even with valid cookie is blocked (403).
     let (st_csrf, _) = request(
         addr,
@@ -358,4 +365,145 @@ fn pin_auth_gates_stream_and_input_blocks_csrf_and_unbinds_on_drop() {
 
 fn page_slice(b: &[u8]) -> &[u8] {
     b
+}
+
+#[test]
+fn https_approval_requires_pin_origin_and_one_live_request() {
+    use flipper_ui::{
+        admin::Action,
+        remote::{Answer, AuthConfig},
+    };
+    use rustls::{
+        pki_types::{pem::PemObject, CertificateDer},
+        ClientConfig, ClientConnection, RootCertStore, StreamOwned,
+    };
+    use std::{fs, process::Command, sync::Arc};
+
+    // Generate an ephemeral localhost identity. Never ship a private key.
+    let tmp = Command::new("mktemp").arg("-d").output().unwrap();
+    assert!(tmp.status.success());
+    let dir = std::path::PathBuf::from(String::from_utf8(tmp.stdout).unwrap().trim());
+    let config = || AuthConfig::new("654321".into(), true).with_tls(&dir);
+    assert!(config().is_err());
+    let cert = Command::new("openssl")
+        .current_dir(&dir)
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-keyout",
+            "privkey.pem",
+            "-out",
+            "fullchain.pem",
+        ])
+        .output()
+        .unwrap();
+    assert!(cert.status.success(), "{}", String::from_utf8_lossy(&cert.stderr));
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_file(dir.join("fullchain.pem")).unwrap()).unwrap();
+    let client =
+        Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth());
+    let auth = config().unwrap();
+    fs::remove_file(dir.join("privkey.pem")).unwrap();
+    assert!(config().is_err());
+    fs::remove_file(dir.join("fullchain.pem")).unwrap();
+    fs::remove_dir(dir).unwrap();
+
+    let mut view =
+        RemoteView::bind_secured(&["127.0.0.1:0"], Default::default(), Some(auth)).unwrap();
+    let addr = view.addr();
+    let host = format!("localhost:{}", addr.port());
+    let origin = format!("Origin: https://{host}\r\n");
+    let plain = format!("POST /login HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    assert!(request(addr, &plain).0.contains("403"));
+    let send = |line: &str, headers: &str, body: &str, status: u16| {
+        let tcp = TcpStream::connect(addr).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+        let conn = ClientConnection::new(client.clone(), "localhost".try_into().unwrap()).unwrap();
+        let mut stream = StreamOwned::new(conn, tcp);
+        write!(
+            stream,
+            "{line} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        assert!(first.starts_with(&format!("HTTP/1.1 {status} ")), "{line}: {first}");
+        reader
+    };
+    send("GET /sudo/events", "", "", 401);
+    let mut login = send("POST /login", &origin, "pin=654321", 200);
+    let cookie = login
+        .by_ref()
+        .lines()
+        .map(Result::unwrap)
+        .take_while(|s| !s.is_empty())
+        .find(|s| s.starts_with("Set-Cookie: __Host-cz_kvm="))
+        .unwrap();
+    assert!(
+        cookie.contains("; Secure")
+            && cookie.contains("HttpOnly")
+            && cookie.contains("SameSite=Strict")
+    );
+    let session = format!("Cookie: {}\r\n", cookie[12..].split(';').next().unwrap());
+    let mut events = send("GET /sudo/events", &session, "", 200).lines();
+    let mut next =
+        || events.by_ref().map(Result::unwrap).find(|s| s.starts_with("data: ")).unwrap();
+    assert_eq!(next(), "data: null");
+    let ticket = view.offer_approval(Action::Reboot, false).unwrap();
+    let id_of = |event: String| {
+        event.split("\"id\":\"").nth(1).unwrap().split('"').next().unwrap().to_string()
+    };
+    let id = id_of(next());
+    let header = format!("{session}X-CZ-Request: {id}\r\n");
+    let valid = format!("{origin}{header}");
+    send("POST /sudo/answer", &header, "test", 403);
+    send("POST /sudo/answer", &format!("Origin: https://other.invalid\r\n{header}"), "test", 403);
+    send("POST /sudo/answer", &valid, "two\nlines", 400);
+    assert!(ticket.take().is_none());
+    send("POST /sudo/answer", &valid, "test", 204);
+    assert!(matches!(ticket.take(),Some(Answer::Password(p)) if p.as_str()=="test"));
+    assert!(view.poll_raw().is_none() && view.poll().is_none());
+    assert_eq!(next(), "data: null");
+    let retry = view.offer_approval(Action::Reboot, true).unwrap();
+    let event = next();
+    assert!(event.contains("\"retry\":true"));
+    let new_id = id_of(event);
+    assert_ne!(id, new_id);
+    send("POST /sudo/answer", &valid, "test", 409);
+    send("POST /sudo/cancel", &valid.replace(&id, &new_id), "", 204);
+    assert!(matches!(retry.take(), Some(Answer::Cancel)));
+    assert_eq!(next(), "data: null");
+    let expired = view.offer_approval(Action::Shutdown, false).unwrap();
+    let old = id_of(next());
+    drop(expired);
+    send("POST /sudo/answer", &valid.replace(&id, &old), "test", 409);
+
+    // A certificate or mode change must disconnect even an idle stream.
+    assert_eq!(next(), "data: null");
+    drop(view);
+    assert_eq!(events.next().unwrap().unwrap(), "");
+    match events.next() {
+        None => {}
+        Some(Err(e))
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+            ) => {}
+        other => panic!("stale approval stream: {other:?}"),
+    }
 }

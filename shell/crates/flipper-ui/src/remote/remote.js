@@ -196,3 +196,117 @@ function flipperTabs(side) {
   nav.appendChild(side);
   document.body.prepend(nav);
 }
+
+// A sudo response is one HTTPS request, separate from the key queue and screen.
+// Every retry is a new question. Never resend an answer after a network error.
+function flipperApprovals(releaseKeys) {
+  if (location.protocol !== 'https:' || !window.isSecureContext) return () => false;
+  const box = document.createElement('dialog');
+  box.id = 'cz-approval';
+  box.setAttribute('aria-labelledby', 'cz-action');
+  box.innerHTML = `
+    <style>
+      #cz-approval { box-sizing:border-box; width:min(360px,94vw); padding:20px; border:1px solid #354965;
+        color:#ebf3ff; background:#0d1626; border-radius:14px; box-shadow:0 12px 50px #0008;
+        font:14px/1.4 system-ui,sans-serif; color-scheme:dark; }
+      #cz-approval::backdrop { background:#030712bc }
+      #cz-approval h2 { margin:0 0 4px; padding:0; color:#fff; font:bold 19px system-ui; background:none }
+      #cz-approval p { margin:0 0 14px; color:#aabed6 }
+      #cz-approval input { box-sizing:border-box; width:100%; margin:6px 0 12px; padding:10px 12px;
+        background:#060b14; color:#fff; border:1px solid #516782; border-radius:7px; font:16px system-ui }
+      #cz-approval input:focus { outline:2px solid #38bcff; outline-offset:1px }
+      #cz-approval footer { display:flex; justify-content:end; gap:10px }
+      #cz-approval button { padding:9px 16px; font:600 14px system-ui; border-radius:7px; cursor:pointer;
+        background:transparent; color:#dfeaff; border:1px solid #415777 }
+      #cz-approval button[type=submit] { background:#38bcff; border-color:#38bcff; color:#031327 }
+      #cz-approval button:disabled { opacity:.55 }
+      #cz-approval p.problem { color:#ff8793 }
+    </style>
+    <form method="dialog" autocomplete="off">
+      <h2 id="cz-action"></h2>
+      <p role="status"></p>
+      <label>Device login password<input type="password" required autofocus autocomplete="off"
+        autocapitalize="off" spellcheck="false"></label>
+      <footer><button type="button">Cancel</button><button type="submit"></button></footer>
+    </form>`;
+  document.body.append(box);
+  const input = box.querySelector('input');
+  const info = box.querySelector('p');
+  const cancel = box.querySelector('button');
+  const ok = box.querySelector('[type=submit]');
+  let current = null;
+  let sent = false;
+  let blockUntil = 0;
+  const close = () => {
+    input.value = '';
+    current = null;
+    if (box.open) {
+      box.close();
+      blockUntil = performance.now() + 250;
+    }
+  };
+  const message = (text, bad = false) => {
+    info.textContent = text;
+    info.classList.toggle('problem', bad);
+  };
+  // Never return the keyboard to the shared screen mid-password.
+  function ended() {
+    if (!box.open || sent) { close(); return; }
+    input.value = '';
+    current = null;
+    input.disabled = ok.disabled = true;
+    cancel.textContent = 'Close';
+    message('Request ended or connection lost. Your entry was cleared.');
+  }
+  const events = new EventSource('/sudo/events');
+  events.onmessage = event => {
+    const q = JSON.parse(event.data);
+    if (!q) { ended(); return; }
+    if (q.id === current) return;
+    current = q.id;
+    input.value = '';
+    sent = input.disabled = ok.disabled = cancel.disabled = false;
+    box.querySelector('h2').textContent = q.title;
+    ok.textContent = q.verb;
+    message(q.retry ? 'Incorrect password. Try again.' : 'Approve only if you requested this action.', q.retry);
+    cancel.textContent = 'Cancel';
+    if (!box.open) {
+      if (releaseKeys) releaseKeys();
+      box.showModal();
+    }
+    input.focus();
+  };
+  events.onerror = ended;
+  addEventListener('pagehide', () => { events.close(); close(); });
+  addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  async function answer(abort) {
+    if (!current && abort) close();
+    if (!current || sent) return;
+    const id = current;
+    const body = new TextEncoder().encode(abort ? '' : input.value);
+    if (!abort && (!body.length || body.length > 255)) {
+      body.fill(0);
+      message('Enter a password of up to 255 bytes.', true);
+      return;
+    }
+    sent = input.disabled = ok.disabled = cancel.disabled = true;
+    input.value = '';
+    message(abort ? 'Cancelling…' : 'Checking password…');
+    try {
+      const result = await fetch(abort ? '/sudo/cancel' : '/sudo/answer', {
+        method:'POST', headers:{'X-CZ-Request':id}, body, redirect:'error', cache:'no-store'
+      });
+      if (current !== id) return;
+      if (result.ok || result.status === 409) close();
+      else throw new Error();
+    } catch {
+      if (current !== id) return;
+      message('No confirmation. Check the device screen before trying again.', true);
+      sent = input.disabled = ok.disabled = cancel.disabled = false;
+    } finally { body.fill(0); }
+  }
+  box.querySelector('form').onsubmit = event => { event.preventDefault(); answer(false); };
+  box.oncancel = event => { event.preventDefault(); answer(true); };
+  cancel.onclick = () => answer(true);
+  return () => box.open || performance.now() < blockUntil;
+}

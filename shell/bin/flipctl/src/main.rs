@@ -5180,9 +5180,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // A password belongs to a foreground panel action. A lost keyboard,
         // screen lock or switch to another app cancels a pending request.
         if let Some(request) = flipper_ui::admin::poll() {
+            #[cfg(feature = "remote")]
+            let browser = web.as_ref().is_some_and(|w| w.has_approver());
+            #[cfg(not(feature = "remote"))]
+            let browser = false;
             let blocked = lock.locked
                 || lock.want_now
-                || cz.backlight.asleep()
+                || (cz.backlight.asleep() && !browser)
                 || switcher.is_some()
                 || kb.is_some()
                 || (request.action == flipper_ui::admin::Action::Install && deps_detached);

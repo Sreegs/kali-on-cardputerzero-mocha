@@ -95,13 +95,24 @@ impl Panel<'_> {
         let full = Rect::new(0, 0, PANEL_W, PANEL_H);
         screen.set_modal_left("".into());
         screen.set_modal_right("".into());
-        screen.set_modal_lines(lines(&["Enter your password", "on the device."]));
+        #[cfg(feature = "remote")]
+        let https = self.web.as_ref().is_some_and(|web| web.https());
+        #[cfg(not(feature = "remote"))]
+        let https = false;
+        screen.set_modal_lines(if https {
+            lines(&["Waiting for approval", "in Web KVM or on device."])
+        } else {
+            lines(&["Enter your password", "on the device."])
+        });
         self.window.request_redraw();
         render_into(self.window, public);
         let mut private = public.clone();
         screen.set_modal_lines(ModelRc::default());
         screen.set_screen(Screen::TextInput);
         screen.set_kb_pressed_slot(-1);
+        #[cfg(feature = "remote")]
+        let mut ticket =
+            self.web.as_ref().and_then(|web| web.offer_approval(request.action, request.retry));
         let mut start = Instant::now();
         let mut checking = None;
         let mut dirty = true;
@@ -129,11 +140,16 @@ impl Panel<'_> {
             if self.input.take_key_activity() {
                 self.backlight.touch(now);
             }
+            #[cfg(feature = "remote")]
+            let browser = self.web.as_ref().is_some_and(|w| w.has_approver());
+            #[cfg(not(feature = "remote"))]
+            let browser = false;
             let lock_now = self.lock.tab_held(now);
             if !self.input.connected()
                 || lock_now
-                || self.backlight.asleep()
-                || self.backlight.idle_due(now, false, false).is_some()
+                || (!browser
+                    && (self.backlight.asleep()
+                        || self.backlight.idle_due(now, false, false).is_some()))
                 || start.elapsed() >= Duration::from_secs(120)
             {
                 self.lock.want_now = lock_now;
@@ -147,6 +163,13 @@ impl Panel<'_> {
                     if request.same_job(&next) {
                         request = next;
                         entry = Entry::new(request.action, true);
+                        #[cfg(feature = "remote")]
+                        {
+                            ticket = self
+                                .web
+                                .as_ref()
+                                .and_then(|web| web.offer_approval(request.action, true));
+                        }
                         self.input.swallow_wake_and_clear();
                         screen.set_modal_lines(ModelRc::default());
                         screen.set_screen(Screen::TextInput);
@@ -176,12 +199,34 @@ impl Panel<'_> {
                         break;
                     }
                 }
+                // Remote text never enters the local editor or a shared frame.
+                #[cfg(feature = "remote")]
+                let mut remote = None;
+                #[cfg(feature = "remote")]
+                if decision == Decision::Edit {
+                    use flipper_ui::remote::Answer;
+                    match ticket.as_ref().and_then(|t| t.take()) {
+                        Some(Answer::Password(text)) => {
+                            remote = Some(text);
+                            decision = Decision::Submit;
+                        }
+                        Some(Answer::Cancel) => decision = Decision::Cancel,
+                        None => {}
+                    }
+                }
                 match decision {
                     Decision::Cancel => {
                         request.cancel();
                         break;
                     }
                     Decision::Submit => {
+                        #[cfg(feature = "remote")]
+                        {
+                            ticket = None;
+                        }
+                        #[cfg(feature = "remote")]
+                        let secret = remote.as_deref_mut().unwrap_or(&mut entry.input.text);
+                        #[cfg(not(feature = "remote"))]
                         let secret = &mut entry.input.text;
                         request.submit(secret);
                         admin::clear(&mut entry.input.text);

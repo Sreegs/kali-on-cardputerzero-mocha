@@ -601,6 +601,7 @@
 
 <script src="remote.js"></script>
 <script>
+const approving = flipperApprovals(releaseKeys);
 flipperTabs(document.getElementById('side'));
 const fullBtn = flipperNavButton('full', 'full', 'Full screen');
 document.getElementById('side').insertBefore(fullBtn, document.querySelector('#side .nav-btn'));
@@ -740,6 +741,7 @@ function unlight(code) {
 
 // ── Your keyboard ────────────────────────────────────────────────────────────
 addEventListener('keydown', (e) => {
+  if (approving()) return;
   if (e.metaKey || e.isComposing || e.key === 'Dead') return;  // the computer's own shortcuts, accents
   if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'v') return;  // paste, below
   altGraph = e.getModifierState && e.getModifierState('AltGraph');
@@ -771,6 +773,7 @@ addEventListener('keydown', (e) => {
 });
 
 addEventListener('keyup', (e) => {
+  if (approving()) return;
   unlight(e.code);
   const ev = sentFor.get(e.code);
   if (ev === undefined) return;
@@ -784,17 +787,19 @@ addEventListener('keyup', (e) => {
 });
 
 // Leaving the page lets go of everything, so no key stays down on the device.
-addEventListener('blur', () => {
+addEventListener('blur', releaseKeys);
+function releaseKeys() {
   for (const code of [...lit.keys()]) unlight(code);
   // A window switch can steal Alt+Tab before the page sees Tab.
   for (const evdev of sentFor.values()) queue.push({evdev, down: false, cancelled: true});
   pump();
   sentFor.clear();
   held.clear();
-});
+}
 
 // Pasted text is typed key by key. Line breaks press Enter.
 addEventListener('paste', (e) => {
+  if (approving()) return;
   const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
   e.preventDefault();
   const shiftDown = held.has(SHIFT);

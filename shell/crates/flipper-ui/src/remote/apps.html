@@ -120,6 +120,7 @@
 
 <script src="remote.js"></script>
 <script>
+flipperApprovals();
 flipperTabs(document.getElementById('side'));
 
 // The two lists are whatever the device reports: what it found in its apps
@@ -277,7 +278,7 @@ async function act(action, button, app) {
   if (busy) return;
   busy = true;
   note = null;
-  for (const b of document.querySelectorAll('button')) b.disabled = true;
+  for (const b of document.querySelectorAll('button:not(#cz-approval button)')) b.disabled = true;
   button.textContent = action.doing;
   say(action.doing + ' ' + app.name);
   let answer;

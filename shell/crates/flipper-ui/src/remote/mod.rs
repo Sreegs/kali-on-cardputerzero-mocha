@@ -24,9 +24,11 @@ use crate::pixel::Gray8;
 use crate::pixel::Rect;
 use crate::platform::{Frame, FrameSink, InputSource};
 
+mod approval;
 mod certificate;
 pub use certificate::Certificate;
 mod tls;
+pub use approval::{Answer, Ticket};
 use tls::Wire;
 pub mod vnc;
 use crate::{FlipperKey, KeyEvent};
@@ -81,6 +83,7 @@ struct ViewerQueue {
 struct Shared {
     // Close every transport on rebind, including idle Desktop WebSockets.
     connections: Mutex<Vec<std::sync::Weak<TcpStream>>>,
+    approvals: approval::Approvals,
     /// The registered viewers, each with its own queue.
     ///
     /// Deliberately not a damage accumulator. Per-frame damage sounds like the
@@ -314,6 +317,7 @@ impl RemoteView {
 
         let shared = Arc::new(Shared {
             connections: Mutex::new(Vec::new()),
+            approvals: approval::Approvals::default(),
             generation: AtomicU64::new(0),
             viewers: AtomicUsize::new(0),
             viewer_queues: Mutex::new(Vec::new()),
@@ -592,6 +596,7 @@ fn serve(
     let mut host_hdr = String::new();
     let mut origin_hdr = String::new();
     let mut cookie_hdr = String::new();
+    let mut approval_id = String::new();
     let mut ws_key = String::new();
     let mut ws_protocols = String::new();
     loop {
@@ -611,6 +616,8 @@ fn serve(
                 host_hdr = v.to_string();
             } else if k.eq_ignore_ascii_case("origin") {
                 origin_hdr = v.to_string();
+            } else if k.eq_ignore_ascii_case("x-cz-request") {
+                approval_id = v.to_string();
             } else if k.eq_ignore_ascii_case("sec-websocket-key") {
                 ws_key = v.to_string();
             } else if k.eq_ignore_ascii_case("sec-websocket-protocol") {
@@ -723,6 +730,30 @@ fn serve(
             );
         }
     }
+    // Require TLS on this connection and a PIN-authenticated session. A proxy
+    // header, a private IP or the explicit --remote listener cannot enable this.
+    if path.starts_with("/sudo/") {
+        if !secure || auth.is_none() {
+            return write_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"HTTPS login required",
+            );
+        }
+        return match (method.as_str(), path) {
+            ("GET", "/sudo/events") => approval::events(&mut stream, shared),
+            ("POST", "/sudo/answer" | "/sudo/cancel") => approval::respond(
+                &mut stream,
+                &mut reader,
+                shared,
+                &approval_id,
+                content_length,
+                path == "/sudo/cancel",
+            ),
+            _ => write_response(&mut stream, "404 Not Found", "text/plain", b"Not found"),
+        };
+    }
     // The shared script's URL carries a version, and the pages are rewritten to
     // request that exact one.
     //
@@ -831,7 +862,7 @@ fn serve(
             let said = String::from_utf8_lossy(&body);
             let done = match (path, field(&said, "path"), field(&said, "key")) {
                 ("/apps/install", Some(want), _) => install_one(shared, &want),
-                ("/apps/remove", _, Some(want)) => remove_one(shared, &want),
+                ("/apps/remove", _, Some(want)) => remove_one(shared, &want, secure),
                 ("/apps/run", _, Some(want)) => run_one(shared, &want),
                 _ => Err("no app was named".into()),
             };
@@ -986,7 +1017,7 @@ fn install_one(shared: &Arc<Shared>, path: &str) -> Result<String, String> {
 ///
 /// Refused for an app the image shipped, which `uninstall` decides, and for one
 /// that is running, which only the render loop knows.
-fn remove_one(shared: &Arc<Shared>, key: &str) -> Result<String, String> {
+fn remove_one(shared: &Arc<Shared>, key: &str, secure: bool) -> Result<String, String> {
     let roots = crate::bundle::roots();
     let apps = crate::bundle::discover_all(&roots);
     let app = apps.iter().find(|a| a.key == key).ok_or_else(|| "no such app".to_string())?;
@@ -994,7 +1025,7 @@ fn remove_one(shared: &Arc<Shared>, key: &str) -> Result<String, String> {
     if running {
         return Err(format!("{} is running: close it first", app.name));
     }
-    app.uninstall().map_err(|e| e.to_string())?;
+    if secure { app.uninstall_from_panel() } else { app.uninstall() }.map_err(|e| e.to_string())?;
     shared.apps_changed.store(true, Ordering::Relaxed);
     Ok(format!("{} uninstalled", app.name))
 }
