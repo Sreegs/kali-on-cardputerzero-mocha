@@ -200,6 +200,9 @@ export component Root inherits Window {
     in property <bool> wifi_modal_placeholder_centred;
     in property <bool> wifi_modal_loading;
     in property <bool> wifi_modal_busy;
+    in property <bool> wifi_ip_editing;
+    in property <int> wifi_ip_remaining;
+    in property <bool> wifi_ip_keep;
     in property <int> wifi_modal_spin_frame;
     in property <string> wifi_modal_toast;
     in property <int> wifi_modal_bar_total;
@@ -419,6 +422,10 @@ export component Root inherits Window {
         overlay: root.wifi_overlay;
         net_rows: root.wifi_net_rows;
         detail_rows: root.wifi_detail_rows;
+        ip_editing: root.wifi_ip_editing;
+        ip_remaining: root.wifi_ip_remaining;
+        ip_keep: root.wifi_ip_keep;
+        typing: root.wifi_typing;
         modal_selected: root.wifi_modal_selected;
         modal_pressed: root.wifi_modal_pressed;
         modal_tab: root.wifi_modal_tab;

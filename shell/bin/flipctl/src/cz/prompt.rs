@@ -4,11 +4,12 @@ use flipper_ui::{
     keyboard::{self, TextInput},
     theme::metric::{KB_INPUT_MAX_W, KB_INPUT_PAD},
     ui::{Root, Screen},
-    wifi,
+    wifi::{self, ip},
 };
 
 #[derive(Clone, Copy)]
 pub enum Kind {
+    Ip(ip::Field, ip::Version),
     Password { retry: Option<&'static str> },
     Pin,
     Text,
@@ -49,6 +50,7 @@ impl Kind {
     /// The key handler and the Enter keycap must always agree.
     pub fn warning(self, text: &str) -> &'static str {
         match self {
+            Self::Ip(field, v) => field.warning(v, text),
             Self::Pin => super::kvm_pin::warning(text),
             Self::Password { .. } => wifi::passphrase_warning(text),
             Self::Text => "",
@@ -58,6 +60,7 @@ impl Kind {
     pub fn apply(self, screen: &Root, input: &TextInput, reveal: Reveal, cursor_on: bool) {
         let count = input.text.chars().count();
         let (over, verb, example, hint) = match self {
+            Self::Ip(f, v) => (Screen::Wifi, "Done", f.example(v), f.hint(v).into()),
             Self::Password { retry } => {
                 let hint = if let Some(message) = retry.filter(|_| !input.changed()) {
                     message.into()
@@ -193,5 +196,8 @@ mod tests {
             );
             assert_eq!(field.key(FlipperKey::Back, true), Some(Exit::Cancel));
         }
+        let dns = Kind::Ip(ip::Field::Dns2, ip::Version::V6);
+        assert!(dns.warning("").is_empty());
+        assert!(!dns.warning("192.0.2.2").is_empty());
     }
 }

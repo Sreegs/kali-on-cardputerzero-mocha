@@ -21,6 +21,8 @@ use crate::sysinfo::output;
 use crate::theme::{count, metric};
 use crate::watch::Watch;
 
+pub mod ip;
+
 /// How often the scan list is re-read, from server.js's `wifi-scan` loop.
 const SCAN_EVERY: Duration = Duration::from_secs(5);
 /// How often a fresh scan is asked for, from its `wifi-rescan` loop. Longer than
@@ -78,6 +80,8 @@ pub struct Family {
     pub gateway: String,
     /// Comma-separated, straight from nmcli.
     pub dns: String,
+    /// Static addresses, separate from the lease shown on a connected card.
+    pub configured: String,
     /// Assigned addresses. Empty for a profile that is not active: those keys only
     /// exist while there is a link.
     pub addresses: Vec<String>,
@@ -285,12 +289,14 @@ fn parse_details(name: &str, text: &str) -> Details {
             method: field(&fields, "ipv4.method"),
             gateway: field(&fields, "ipv4.gateway"),
             dns: field(&fields, "ipv4.dns"),
+            configured: field(&fields, "ipv4.addresses"),
             addresses: addresses(&fields, "IP4.ADDRESS"),
         },
         ipv6: Family {
             method: field(&fields, "ipv6.method"),
             gateway: field(&fields, "ipv6.gateway"),
             dns: field(&fields, "ipv6.dns"),
+            configured: field(&fields, "ipv6.addresses"),
             addresses: addresses(&fields, "IP6.ADDRESS"),
         },
         known: true,
@@ -1056,7 +1062,13 @@ fn card_list(out: &mut Vec<DetailRow>, label: &str, items: &[String]) {
 /// saved network as well as for the live one.
 fn family_lines(label: &str, f: &Family) -> Vec<DetailRow> {
     let mut out = vec![card_kv("Method:", &method(&f.method))];
-    card_list(&mut out, &format!("{label}:"), &f.addresses);
+    let saved: Vec<_> =
+        f.configured.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    let shown = if f.addresses.is_empty() { &saved } else { &f.addresses };
+    card_list(&mut out, &format!("{label}:"), shown);
+    if shown.is_empty() {
+        out[0].label = format!("{label} Method:");
+    }
     if !f.gateway.is_empty() {
         out.push(card_kv("Gateway:", &f.gateway));
     }
@@ -1084,9 +1096,8 @@ pub enum DetailAct {
     Password,
     /// Render a scannable `WIFI:...;;` QR code for this saved/connected profile.
     ShareQr,
-    /// A card. Selectable, and pressing it says Not implemented: the prototype
-    /// leaves the address editor for later and this is its handle.
-    Card,
+    /// Open the settings for this address family.
+    Card(ip::Version),
 }
 
 /// The settings page for one profile: its rows, what each does, and the height
@@ -1191,7 +1202,7 @@ pub fn detail_rows(
         let mut card = drow(7, 2 * metric::WIFI_CARD_PAD + inner);
         card.y = y;
         card.selectable = true;
-        card.act = DetailAct::Card;
+        card.act = DetailAct::Card(if i == 0 { ip::Version::V4 } else { ip::Version::V6 });
         rows.push(card);
         let mut ly = y + metric::WIFI_CARD_PAD;
         for line in lines {
@@ -1318,12 +1329,14 @@ mod tests {
             hidden: false,
             password: "hunter2".into(),
             ipv4: Family {
+                configured: String::new(),
                 method: "auto".into(),
                 gateway: "10.0.0.1".into(),
                 dns: "10.0.0.1,1.1.1.1".into(),
                 addresses: vec!["10.0.0.5/24".into()],
             },
             ipv6: Family {
+                configured: String::new(),
                 method: "auto".into(),
                 gateway: String::new(),
                 dns: String::new(),

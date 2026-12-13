@@ -30,6 +30,7 @@ cz-badusb --menu
 - **Wi-Fi (`wlan0`, 2.4 GHz)** — Press **[4] WiFi** on the home screen. Choose a network or scan a Wi-Fi QR code. Open a connected or saved network to share its QR code or change its settings. In a terminal, use `nmtui` or `nmcli`.
   - **Power Saving** is off by default. Turn it on to conserve battery.
   - **Connection Retries** — With **Auto Join** on, choose **Unlimited** to keep trying until the network is back.
+  - **IPv4 / IPv6** — Press **Enter** to edit the address or DNS, then **[8] Apply**. If connected, press **[8] Keep** within 30 seconds or the previous settings return. Changing the address can interrupt SSH.
 - **External USB Wi-Fi Monitor/Injection (`wlan1`)**: plug a supported adapter (`RTL8812AU`/`RTL8821AU` via [`rtl8812au`](https://github.com/aircrack-ng/rtl8812au) `88XXau.ko`, `MT7612U`, `AR9271`) into USB-A and open `Wi-Fi Recon` or run `sudo monstart` / `sudo wifite` / `sudo monstop`.
 - **Kali Metapackages (`cz-kali-pkgs`)**:
   ```bash

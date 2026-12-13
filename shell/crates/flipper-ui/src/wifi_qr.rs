@@ -160,6 +160,7 @@ mod tests {
             hidden: false,
             password: "hunter2".into(),
             ipv4: Family {
+                configured: String::new(),
                 method: "auto".into(),
                 gateway: "192.168.1.1".into(),
                 dns: "1.1.1.1".into(),

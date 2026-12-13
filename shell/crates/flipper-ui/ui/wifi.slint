@@ -504,7 +504,8 @@ component WifiDetailModal inherits Rectangle {
                 - root.sel_pad;
             frame_w: root.row_w;
             frame_h: root.rows[root.selected].h + 2 * root.sel_pad;
-            chevron: root.rows[root.selected].kind == 7;
+            chevron: root.rows[root.selected].kind == 7
+                || (root.rows[root.selected].kind == 3 && root.rows[root.selected].selectable);
         }
     }
 
@@ -654,6 +655,10 @@ export component WifiBody inherits Rectangle {
     in property <[string]> qr_lines;
     in property <[WifiNetRow]> net_rows;
     in property <[WifiDetailRow]> detail_rows;
+    in property <bool> ip_editing;
+    in property <int> ip_remaining;
+    in property <bool> ip_keep;
+    in property <bool> typing;
     in property <int> modal_selected;
     in property <int> modal_pressed: -1;
     in property <string> modal_tab;
@@ -812,6 +817,17 @@ export component WifiBody inherits Rectangle {
         bar_total: root.modal_bar_total;
         bar_visible: root.modal_bar_visible;
         bar_offset: root.modal_bar_offset;
+    }
+
+    // The IP form keeps its selection and stays visible during confirmation.
+    if root.ip_editing && !root.typing && !root.modal_busy && root.ip_remaining == 0: SoftBar {
+        buttons: ["Cancel", "", "", "", "Apply"];
+    }
+    if root.ip_remaining > 0: Modal {
+        lines: ["Keep these settings?", "Reverting in " + root.ip_remaining + " s"];
+        left_label: "Revert";
+        right_label: "Keep";
+        pressed_slot: root.ip_keep ? 4 : 0;
     }
 
     if root.overlay == 3: WifiQrModal {

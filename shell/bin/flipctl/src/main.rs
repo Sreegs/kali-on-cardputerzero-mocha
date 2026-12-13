@@ -2088,9 +2088,10 @@ mod detail {
 /// nmcli write that is out, and the four `From` impls that hand the rows over.
 #[cfg(feature = "slint")]
 mod wifi {
+    pub use flipper_ui::wifi::ip;
     pub use flipper_ui::wifi::{
         connect_qr, detail_layout, detail_rows, ensure_visible, fit_password, format_wifi_qr,
-        keep_row_visible, next_selectable, one_line, page_rows, qr_layout, saved_content_h,
+        keep_row_visible, next_selectable, one_line, page_rows, qr_layout, reason, saved_content_h,
         saved_layout, saved_match, saved_names, saved_rows, selectable, visible_layout,
         visible_rows, Act, DetailAct, DetailView, Layout, SAVED_TAB, SCAN_QR_TAB, SHARE_QR_TAB,
         VISIBLE_TAB,
@@ -2143,6 +2144,7 @@ mod wifi {
         /// Pixels scrolled off the top.
         pub scroll: i32,
         pub details: Option<Details>,
+        pub editor: Option<Box<ip::Editor>>,
         /// The read, while it is out.
         pub rx: Option<std::sync::mpsc::Receiver<Details>>,
         /// Whether this profile is the live connection, which is what puts
@@ -2161,6 +2163,7 @@ mod wifi {
                 selected: 0,
                 scroll: 0,
                 details: None,
+                editor: None,
                 rx: Some(read_details(name)),
                 active,
                 reveal: false,
@@ -2248,7 +2251,7 @@ mod wifi {
         details.ipv6.method = "auto".into();
         details.ipv6.addresses = vec!["2001:db8::1234/64".into(), "fe80::1234/64".into()];
         let view = detail_rows(Some(&details), false, true, false);
-        let i = view.rows.iter().rposition(|r| r.act == DetailAct::Card).unwrap();
+        let i = view.rows.iter().position(|r| r.act == DetailAct::Card(ip::Version::V6)).unwrap();
         let row = &view.rows[i];
         let layout = detail_layout(view.content_h);
         let scroll = ensure_visible(row.y, row.h, layout.inner_h, view.content_h, 0);
@@ -2258,6 +2261,7 @@ mod wifi {
             selected: i as i32,
             scroll,
             details: Some(details),
+            editor: None,
             rx: None,
             active: true,
             reveal: false,
@@ -3483,6 +3487,14 @@ fn apply_wifi(
     screen.set_wifi_modal_spin_frame(spin);
     screen.set_wifi_modal_toast(toast.into());
     screen.set_wifi_modal_busy(busy);
+    let editor = match modal {
+        wifi::Modal::Details(d) => d.editor.as_deref(),
+        _ => None,
+    };
+    let (remaining, keep) = editor.and_then(wifi::ip::Editor::confirmation).unwrap_or_default();
+    screen.set_wifi_ip_editing(editor.is_some());
+    screen.set_wifi_ip_remaining(remaining);
+    screen.set_wifi_ip_keep(keep);
     screen.set_wifi_modal_pressed(pressed);
     // Only the visible list carries a signal column and only the saved list drills
     // in, so both are off unless the modal that wants them is the one open.
@@ -3567,17 +3579,21 @@ fn apply_wifi(
         }
 
         wifi::Modal::Details(d) => {
-            let mut view = d.view();
+            let (mut view, title, selected, scroll) = match &d.editor {
+                Some(ed) => (ed.view(), ed.title(), ed.selected(), 0),
+                None => (d.view(), d.title.as_str(), d.selected, d.scroll),
+            };
             let layout = wifi::detail_layout(view.content_h);
             let needs_scroll = view.content_h > layout.inner_h;
             wifi::fit_password(&mut view.rows, layout.row_w(needs_scroll));
             wifi::update_detail_rows(screen, &view.rows);
-            screen.set_wifi_modal_tab(d.title.as_str().into());
-            screen.set_wifi_modal_selected(d.selected);
-            screen.set_wifi_modal_offset(d.scroll as f32);
+            screen.set_wifi_modal_tab(title.into());
+            screen.set_wifi_modal_selected(selected.clamp(0, view.rows.len() as i32 - 1));
+            let scroll = scroll.min((view.content_h - layout.inner_h).max(0));
+            screen.set_wifi_modal_offset(scroll as f32);
             screen.set_wifi_modal_bar_total(view.content_h);
             screen.set_wifi_modal_bar_visible(layout.inner_h);
-            screen.set_wifi_modal_bar_offset(d.scroll);
+            screen.set_wifi_modal_bar_offset(scroll);
             place(&layout);
             screen.set_wifi_overlay(2);
         }
@@ -4392,6 +4408,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
     let mut kb: Option<flipper_ui::keyboard::TextInput> = None;
     enum KbFor {
+        Ip(wifi::ip::Field, wifi::ip::Version),
         Passphrase {
             ssid: String,
             retry: Option<&'static str>,
@@ -4409,6 +4426,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         fn kind(&self) -> cz::prompt::Kind {
             use cz::prompt::Kind;
             match self {
+                Self::Ip(f, v) => Kind::Ip(*f, *v),
                 Self::Passphrase { retry, .. } => Kind::Password { retry: *retry },
                 Self::KvmPin => Kind::Pin,
                 #[cfg(feature = "wayland")]
@@ -7491,6 +7509,32 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     }
                     wifi::Modal::Details(d) => {
+                        if let Some(ed) = d.editor.as_mut() {
+                            use wifi::ip::Action;
+                            wifi_toast = None;
+                            match ed.key(event.key) {
+                                Action::Type(field, v, value) => {
+                                    kb = Some(flipper_ui::keyboard::TextInput::draft(
+                                        field.label(v),
+                                        &value,
+                                    ));
+                                    kb_for = KbFor::Ip(field, v);
+                                    kb_dirty = true;
+                                    screen.set_screen(Screen::TextInput);
+                                }
+                                Action::Cancel => d.editor = None,
+                                Action::Message(msg) => {
+                                    wifi_toast = Some((
+                                        msg,
+                                        Instant::now()
+                                            + Duration::from_millis(timing::TOAST_MS as u64),
+                                    ))
+                                }
+                                Action::Stay => {}
+                            }
+                            wifi_dirty = true;
+                            continue;
+                        }
                         let view = d.view();
                         let layout = wifi::detail_layout(view.content_h);
                         let act = view
@@ -8469,6 +8513,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     let value =
                         kb.take().and_then(|input| (key == FlipperKey::Ok).then_some(input.text));
                     match &kb_for {
+                        KbFor::Ip(field, _) => {
+                            if let (Some(value), wifi::Modal::Details(d)) = (value, &mut wifi_modal)
+                            {
+                                if let Some(editor) = d.editor.as_mut() {
+                                    editor.set(*field, value);
+                                }
+                            }
+                            wifi_dirty = true;
+                            screen.set_screen(Screen::Wifi);
+                        }
                         KbFor::Passphrase { ssid, .. } => {
                             if let Some(password) = value {
                                 let joining = ssid.clone();
@@ -8631,9 +8685,20 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         }
                                     }
                                 }
-                                // A card is reachable and pressing it flashes; the
-                                // address editor behind it is not written yet, there
-                                // or here.
+                                Some(wifi::DetailAct::Card(version)) => {
+                                    if let Some(details) = d.details.as_ref().filter(|d| d.known) {
+                                        match wifi::ip::Editor::open(details, version, d.active) {
+                                            Ok(editor) => {
+                                                d.editor = Some(Box::new(editor));
+                                                wifi_toast = None;
+                                            }
+                                            Err(msg) => {
+                                                wifi_toast =
+                                                    Some((msg.into(), Instant::now() + toast_for))
+                                            }
+                                        }
+                                    }
+                                }
                                 _ => {}
                             }
                             wifi_dirty = true;
@@ -9822,7 +9887,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // The passphrase keyboard is this page's own: the scan list is still
             // open behind it and the join it is collecting for needs the watcher.
             && !(screen.get_screen() == Screen::TextInput
-                && matches!(kb_for, KbFor::Passphrase { .. }))
+                && matches!(kb_for, KbFor::Passphrase { .. } | KbFor::Ip(..)))
         {
             wifi_live = None;
             wifi_op = None;
@@ -9934,6 +9999,27 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
             // A profile's settings arrived.
             if let wifi::Modal::Details(d) = &mut wifi_modal {
+                if let Some(result) = d.editor.as_mut().and_then(|ed| ed.poll(&mut wifi_dirty)) {
+                    let message = match result {
+                        Ok(message) => {
+                            d.editor = None;
+                            d.rx = Some(wifi::read_details(&d.name));
+                            message.to_owned()
+                        }
+                        Err(error) => {
+                            eprintln!("wifi           {error}");
+                            wifi::one_line(
+                                &wifi::reason(&error),
+                                flipper_ui::theme::metric::WIFI_MODAL_W
+                                    - 2 * flipper_ui::theme::metric::WIFI_TOAST_PAD,
+                            )
+                        }
+                    };
+                    wifi_toast = Some((
+                        message,
+                        Instant::now() + Duration::from_millis(timing::TOAST_MS as u64),
+                    ));
+                }
                 if let Some(rx) = d.rx.as_ref() {
                     match rx.try_recv() {
                         Ok(details) => {
@@ -10012,7 +10098,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // The spinner turns while a modal is waiting on something. The loop
             // repaints only when something moved, so the frame index is what says
             // it did.
-            let busy = wifi_op.as_ref().is_some_and(|(op, _)| op.shows_busy());
+            let busy = wifi_op.as_ref().is_some_and(|(op, _)| op.shows_busy())
+                || matches!(&wifi_modal, wifi::Modal::Details(d) if d.editor.as_ref().is_some_and(|ed|ed.busy()));
             let waiting = busy
                 || match &wifi_modal {
                     wifi::Modal::Visible(_) => {
