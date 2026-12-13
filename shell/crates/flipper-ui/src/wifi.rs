@@ -1,4 +1,4 @@
-//! What the Wi-Fi page reads and what its rows do, all through nmcli.
+//! What the Wi-Fi page reads and what its rows do through nmcli and iw.
 //!
 //! `net` already carries the radio state the status bar and the Network menu need:
 //! whether the radio is on, whether it is associated and to what. This is the rest
@@ -90,7 +90,10 @@ pub struct Details {
     pub name: String,
     /// On-air SSID (`802-11-wireless.ssid`), falling back to `name`.
     pub ssid: String,
+    pub uuid: String,
     pub autoconnect: bool,
+    pub power_saving: bool,
+    pub unlimited_retries: bool,
     pub hidden: bool,
     /// The PSK, when it was asked for and the profile has one. Empty for an open
     /// network, and for a read that did not ask for secrets.
@@ -258,12 +261,24 @@ pub fn details(name: &str) -> Details {
     let Some(text) = output(&["nmcli", "--show-secrets", "-t", "connection", "show", name]) else {
         return Details { name: name.to_string(), ..Details::default() };
     };
-    let fields = field_lines(&text);
+    parse_details(name, &text)
+}
+
+fn parse_details(name: &str, text: &str) -> Details {
+    let fields = field_lines(text);
     let raw_ssid = field(&fields, "802-11-wireless.ssid");
     Details {
         ssid: if raw_ssid.is_empty() { name.to_string() } else { raw_ssid },
         name: name.to_string(),
         autoconnect: is_yes(&field(&fields, "connection.autoconnect")),
+        uuid: field(&fields, "connection.uuid"),
+        // The image default is performance. nmcli prints names or numeric values.
+        power_saving: matches!(
+            field(&fields, "802-11-wireless.powersave").split_whitespace().next(),
+            Some("enable" | "3")
+        ),
+        unlimited_retries: field(&fields, "connection.auth-retries") == "0"
+            && field(&fields, "connection.autoconnect-retries") == "0",
         hidden: is_yes(&field(&fields, "802-11-wireless.hidden")),
         password: field(&fields, "802-11-wireless-security.psk"),
         ipv4: Family {
@@ -509,20 +524,48 @@ pub fn forget(name: &str) -> Result<(), String> {
     run(&["nmcli", "connection", "delete", name])
 }
 
-/// Whether this profile comes up on its own.
-///
-/// Detached and unwaited, like the radio toggles in `net`: the row it belongs to
-/// flips optimistically and must not wait on a process. A refusal here is a
-/// profile that has gone, which the next read of it reports anyway.
-pub fn set_autoconnect(name: &str, on: bool) {
-    crate::system::spawn_detached(&[
-        "nmcli",
-        "connection",
-        "modify",
-        name,
-        "connection.autoconnect",
-        if on { "yes" } else { "no" },
-    ]);
+/// Only write the selected setting. In particular, changing power policy must
+/// leave any custom retry counts alone.
+pub fn set_toggle(uuid: &str, act: DetailAct, on: bool) -> Result<(), String> {
+    let mut args = vec!["nmcli", "connection", "modify", "uuid", uuid];
+    match act {
+        DetailAct::AutoJoin => {
+            args.extend(["connection.autoconnect", if on { "yes" } else { "no" }])
+        }
+        DetailAct::PowerSaving => {
+            args.extend(["802-11-wireless.powersave", if on { "3" } else { "2" }])
+        }
+        DetailAct::UnlimitedRetries => {
+            let limit = if on { "0" } else { "-1" };
+            args.extend([
+                "connection.auth-retries",
+                limit,
+                "connection.autoconnect-retries",
+                limit,
+            ]);
+        }
+        _ => return Err("Unknown Wi-Fi setting".into()),
+    }
+    run(&args)?;
+    if act == DetailAct::PowerSaving {
+        // NetworkManager applies the saved value on activation. Update the
+        // matching live radio now without cycling it or disturbing another SSID.
+        let active =
+            output(&["nmcli", "-t", "-f", "UUID,DEVICE", "connection", "show", "--active"])
+                .ok_or("Saved. Reconnect to apply.")?;
+        if let Some(dev) = active_device(&active, uuid) {
+            run(&["iw", "dev", dev, "set", "power_save", if on { "on" } else { "off" }])
+                .map_err(|_| "Saved. Reconnect to apply.")?;
+        }
+    }
+    Ok(())
+}
+
+fn active_device<'a>(active: &'a str, uuid: &str) -> Option<&'a str> {
+    active
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find_map(|(id, dev)| (id == uuid && !dev.is_empty()).then_some(dev))
 }
 
 // ── What the page and its modals measure for themselves ────────────────────
@@ -832,7 +875,7 @@ pub struct DetailRow {
     /// A line inside a card, which changes where its rule is inset to and how
     /// light it is drawn.
     pub in_card: bool,
-    /// An action whose value is an ON/OFF toggle, which is Auto Join.
+    /// A setting with two choices, changed with Left, Right or OK.
     pub toggle: bool,
     /// A value with nothing behind it yet: "Loading..", "open", "-".
     pub dim: bool,
@@ -1017,6 +1060,8 @@ pub enum DetailAct {
     /// Delete the profile.
     Forget,
     AutoJoin,
+    PowerSaving,
+    UnlimitedRetries,
     /// Reached for reading, not for pressing: the passphrase is revealed by
     /// holding OK on it, so there is nothing for a press to do and it does not
     /// flash.
@@ -1038,7 +1083,7 @@ pub struct DetailView {
 /// Build it.
 ///
 /// Order and grouping are the prototype's: Disconnect first when this is the
-/// live connection, then Forget, then the pair a person actually changes, then
+/// live connection, then Forget, then the per-network settings, then
 /// a card per address family. Severity reads top to bottom.
 ///
 /// The passphrase is left whole here and cut to the row afterwards, by
@@ -1059,13 +1104,22 @@ pub fn detail_rows(
     rows.push(action("Forget this network", DetailAct::Forget));
     rows.push(drow(0, metric::WIFI_SECTION_H));
 
-    let mut auto = action("Auto Join", DetailAct::AutoJoin);
-    auto.toggle = true;
-    auto.value = match details {
-        Some(d) if d.known => if d.autoconnect { "ON" } else { "OFF" }.into(),
-        _ => "-".into(),
-    };
-    rows.push(auto);
+    let known = details.filter(|d| d.known);
+    let on_off = |on| if on { "ON" } else { "OFF" };
+    for (title, act, value) in [
+        ("Auto Join", DetailAct::AutoJoin, known.map(|d| on_off(d.autoconnect))),
+        ("Power Saving", DetailAct::PowerSaving, known.map(|d| on_off(d.power_saving))),
+        (
+            "Connection Retries",
+            DetailAct::UnlimitedRetries,
+            known.map(|d| if d.unlimited_retries { "Unlimited" } else { "Default" }),
+        ),
+    ] {
+        let mut row = action(title, act);
+        row.toggle = true;
+        row.value = value.unwrap_or("-").into();
+        rows.push(row);
+    }
 
     let mut pw = action("Password", DetailAct::Password);
     pw.kind = 2;
@@ -1108,11 +1162,8 @@ pub fn detail_rows(
     for row in rows.iter_mut() {
         row.y = y;
         y += row.h;
-        // Auto Join and the passphrase get a pixel between them rather than a
-        // rule: they belong together, and a whole row of air would separate
-        // them. The same pixel goes under the pair, pushing the rule below it
-        // down by one.
-        if matches!(row.act, DetailAct::AutoJoin | DetailAct::Password | DetailAct::ShareQr) {
+        // A pixel between adjacent settings keeps them grouped together.
+        if row.toggle || matches!(row.act, DetailAct::Password | DetailAct::ShareQr) {
             y += 1;
         }
     }
@@ -1232,7 +1283,10 @@ mod tests {
         Details {
             name: "Home".into(),
             ssid: "Home".into(),
+            uuid: "test".into(),
             autoconnect: true,
+            power_saving: false,
+            unlimited_retries: false,
             hidden: false,
             password: "hunter2".into(),
             ipv4: Family {
@@ -1394,6 +1448,56 @@ mod tests {
     }
 
     #[test]
+    fn power_and_retry_policy_are_independent() {
+        for (power, auth, auto, expected) in [
+            ("default", "-1", "-1", ["OFF", "Default"]),
+            ("enable", "0", "5", ["ON", "Default"]),
+            ("disable", "0", "0", ["OFF", "Unlimited"]),
+            ("3", "0", "0", ["ON", "Unlimited"]),
+            ("2", "3", "0", ["OFF", "Default"]),
+        ] {
+            let text = format!("connection.uuid:abc\n802-11-wireless.powersave:{power}\nconnection.auth-retries:{auth}\nconnection.autoconnect-retries:{auto}");
+            let details = parse_details("Home", &text);
+            assert_eq!(details.uuid, "abc");
+            for active in [true, false] {
+                let view = detail_rows(Some(&details), false, active, false);
+                let values = [DetailAct::PowerSaving, DetailAct::UnlimitedRetries].map(|act| {
+                    let row = view.rows.iter().find(|r| r.act == act).unwrap();
+                    assert!(row.toggle && row.selectable);
+                    row.value.as_str()
+                });
+                assert_eq!(values, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn retry_choices_fit_between_the_label_and_scrollbar() {
+        for unlimited_retries in [false, true] {
+            let details = Details { unlimited_retries, ..live_details() };
+            let view = detail_rows(Some(&details), false, true, false);
+            let row = view.rows.iter().find(|row| row.act == DetailAct::UnlimitedRetries).unwrap();
+            assert_eq!(row.label, "Connection Retries");
+            let width = detail_layout(view.content_h).row_w(true);
+            let used = metric::WIFI_TEXT_PAD_L
+                + tw(&row.label)
+                + tw("<")
+                + tw(&row.value)
+                + tw(">")
+                + 2 * metric::VALUE_SPACING
+                + metric::STATUS_PAD_R;
+            assert!(used < width, "{used}px needed in {width}px row");
+        }
+    }
+
+    #[test]
+    fn inactive_profiles_do_not_change_the_live_radio() {
+        let active = "abc:wlan0\nxyz:wlan1\n";
+        assert_eq!(active_device(active, "xyz"), Some("wlan1"));
+        assert_eq!(active_device(active, "ab"), None);
+    }
+
+    #[test]
     fn only_the_live_connection_can_be_disconnected() {
         let details = live_details();
         let saved = detail_rows(Some(&details), false, false, false);
@@ -1426,10 +1530,16 @@ mod tests {
         }
         assert!(view.content_h >= expected);
 
-        // Auto Join and the passphrase are a pixel apart, not a row.
-        let auto = view.rows.iter().find(|r| r.act == DetailAct::AutoJoin).unwrap();
-        let pw = view.rows.iter().find(|r| r.act == DetailAct::Password).unwrap();
-        assert_eq!(pw.y - (auto.y + auto.h), 1);
+        let settings = [
+            DetailAct::AutoJoin,
+            DetailAct::PowerSaving,
+            DetailAct::UnlimitedRetries,
+            DetailAct::Password,
+        ]
+        .map(|act| view.rows.iter().find(|row| row.act == act).unwrap());
+        for pair in settings.windows(2) {
+            assert_eq!(pair[1].y - (pair[0].y + pair[0].h), 1);
+        }
 
         // A card is as tall as its lines plus its own padding.
         let card = view.rows.iter().position(|r| r.kind == 7).unwrap();

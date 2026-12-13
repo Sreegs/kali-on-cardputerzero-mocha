@@ -153,7 +153,10 @@ mod tests {
         Details {
             name: "Home".into(),
             ssid: "Home".into(),
+            uuid: "test".into(),
             autoconnect: true,
+            power_saving: false,
+            unlimited_retries: false,
             hidden: false,
             password: "hunter2".into(),
             ipv4: Family {

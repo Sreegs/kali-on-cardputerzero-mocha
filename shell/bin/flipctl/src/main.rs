@@ -2171,19 +2171,19 @@ mod wifi {
             self.details.is_none()
         }
 
-        /// Flip Auto Join, and tell NetworkManager.
-        ///
-        /// Optimistic, like the radio toggles: the row flips on the frame the key
-        /// was pressed on and the command runs detached, because
-        /// `nmcli connection modify` takes long enough that waiting for it would
-        /// show as a stuck row. wifi.js only flips its own copy and leaves the
-        /// write for later, so this is the row doing what it says.
-        pub fn set_autoconnect(&mut self) {
-            let Some(details) = self.details.as_mut() else {
-                return;
+        /// Update the row immediately. A failed write reloads the saved profile.
+        pub fn toggle(&mut self, act: DetailAct) -> Option<PendingOp> {
+            let details = self.details.as_mut().filter(|d| d.known && !d.uuid.is_empty())?;
+            let value = match act {
+                DetailAct::AutoJoin => &mut details.autoconnect,
+                DetailAct::PowerSaving => &mut details.power_saving,
+                DetailAct::UnlimitedRetries => &mut details.unlimited_retries,
+                _ => return None,
             };
-            details.autoconnect = !details.autoconnect;
-            flipper_ui::wifi::set_autoconnect(&self.name, details.autoconnect);
+            *value = !*value;
+            let on = *value;
+            let uuid = details.uuid.clone();
+            Some((Op::Setting, spawn_op(move || flipper_ui::wifi::set_toggle(&uuid, act, on))))
         }
 
         /// The rows as they stand, for both the key handler and the frame.
@@ -2219,7 +2219,11 @@ mod wifi {
         JoinKeyed(String),
         /// Leaving or deleting. Either way the modal closes when it lands.
         Profile,
+        /// A per-network toggle leaves the settings page open.
+        Setting,
     }
+
+    pub type PendingOp = (Op, std::sync::mpsc::Receiver<Result<(), String>>);
 
     /// Read one profile's settings off the render loop.
     pub fn read_details(name: &str) -> std::sync::mpsc::Receiver<Details> {
@@ -4456,7 +4460,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut wifi_modal = wifi::Modal::None;
     let mut wifi_dirty = true;
     // The nmcli write that is out, and what its failure means.
-    let mut wifi_op: Option<(wifi::Op, std::sync::mpsc::Receiver<Result<(), String>>)> = None;
+    let mut wifi_op: Option<wifi::PendingOp> = None;
     // A pill at the foot of the open modal, and when it goes.
     let mut wifi_toast: Option<(String, Instant)> = None;
     let mut wifi_spin = 0i32;
@@ -7507,9 +7511,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 wifi_dirty = true;
                             }
                             FlipperKey::Left | FlipperKey::Right
-                                if act == wifi::DetailAct::AutoJoin =>
+                                if wifi_op.is_none()
+                                    && view
+                                        .rows
+                                        .get(d.selected as usize)
+                                        .is_some_and(|r| r.toggle) =>
                             {
-                                d.set_autoconnect();
+                                wifi_op = d.toggle(act);
                                 wifi_dirty = true;
                             }
                             FlipperKey::Ok | FlipperKey::Run => match act {
@@ -8598,7 +8606,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 }
                                 // A toggle flips on ok as well as on left and right,
                                 // matching the onToggle branch there.
-                                Some(wifi::DetailAct::AutoJoin) => d.set_autoconnect(),
+                                Some(
+                                    act @ (wifi::DetailAct::AutoJoin
+                                    | wifi::DetailAct::PowerSaving
+                                    | wifi::DetailAct::UnlimitedRetries),
+                                ) if wifi_op.is_none() => {
+                                    wifi_op = d.toggle(act);
+                                }
                                 Some(wifi::DetailAct::ShareQr) => {
                                     if let Some(det) = d.details.as_ref().filter(|det| det.known) {
                                         let payload = wifi::format_wifi_qr(
@@ -9964,6 +9978,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if let Some((op, rx)) = wifi_op.take() {
                 let toast_for = Duration::from_millis(timing::TOAST_MS as u64);
                 match rx.try_recv() {
+                    // The toggle already updated its row when pressed.
+                    Ok(Ok(())) if matches!(op, wifi::Op::Setting) => {
+                        wifi_dirty = true;
+                    }
                     // Joined, left or deleted. Either way the modal was about a
                     // state that has just changed, so it closes and the page behind
                     // it reports the new one; its own poller picks the rest up.
@@ -10012,7 +10030,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 wifi_toast =
                                     Some(("Connection failed".into(), Instant::now() + toast_for));
                             }
-                            wifi::Op::Profile => {
+                            wifi::Op::Profile | wifi::Op::Setting => {
+                                if let wifi::Modal::Details(d) = &mut wifi_modal {
+                                    d.rx = Some(wifi::read_details(&d.name));
+                                }
                                 wifi_toast = Some((
                                     wifi::one_line(
                                         &e,

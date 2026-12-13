@@ -86,7 +86,7 @@ export struct WifiDetailRow {
     // text; what differs is the rule, which is inset to the card and drawn in the
     // lighter tone.
     in_card: bool,
-    // An action whose value is an ON/OFF toggle, which is Auto join.
+    // A setting with two choices, changed with Left, Right or OK.
     toggle: bool,
     // A value with nothing behind it yet: "Loading...", "open", "-".
     dim: bool,
@@ -538,7 +538,7 @@ component WifiDetailModal inherits Rectangle {
                 height: row.h;
                 face: 1;
                 text_y: FlipperTheme.wifi_text_dy;
-                fixed_slot: true;
+                fixed_slot: row.value == "ON" || row.value == "OFF";
                 active: i == root.selected;
                 value: row.value;
                 ink: i == root.selected ? FlipperTheme.black : FlipperTheme.status_dim;
