@@ -13,6 +13,7 @@
 | Tap `Tab` | Open live App Switcher across running Wayland apps (`[4] Kill` closes an app) | `Tab` completion |
 | `Opt+Tab` | Open the App Switcher, like `Tab` | Hide `cz-term` or the browser and open the App Switcher. Its programs keep running, and its card brings it back |
 | `Ctrl+K` (or Flipper on-screen keyboard) | Flipper text prompts accept physical typing automatically, and `Ctrl+K` toggles `KBD` mode (`Esc` exits) | N/A |
+| `Alt` (left Alt on an external keyboard) | Wi-Fi password and Web KVM PIN prompts | Tap to show or hide. Hold to peek. Web KVM viewers can see what you reveal. |
 | Hold `Tab` (`1.2s`) | Lock keypad and turn off LCD PWM backlight | N/A |
 | Hold `Esc` (`2.8s`) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Hold `Esc` `1.2s` or `Ctrl/Opt+F10` closes `ov` overlay or exits `cz-term` |
 

@@ -80,6 +80,72 @@ struct DevEntry {
     external: bool,
 }
 
+/// Track Alt separately from typing and navigation so even a tap between
+/// frames is observed, without consuming the other key in a shortcut.
+#[derive(Default)]
+pub struct KeyState {
+    held: Vec<u16>,
+    // The local clock drives the preview. Device or browser timestamps
+    // measure the actual hold, even if both edges arrive in one frame.
+    alt_since: Option<(Instant, Option<Duration>)>,
+    peeked: bool,
+    tapped: bool,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct AltGesture {
+    pub tapped: bool,
+    pub held: bool,
+    pub waiting: bool,
+}
+
+impl KeyState {
+    const HOLD: Duration = Duration::from_millis(300);
+
+    pub fn edge(&mut self, code: u16, down: bool, now: Instant, source_time: Option<Duration>) {
+        if down {
+            if self.held.contains(&code) {
+                return;
+            }
+            // Left Alt only. Right Alt selects characters on AltGr layouts.
+            self.alt_since =
+                (code == KEY_LEFTALT && self.held.is_empty()).then_some((now, source_time));
+            self.peeked = false;
+            self.held.push(code);
+        } else {
+            self.held.retain(|&c| c != code);
+            if code == KEY_LEFTALT {
+                if let Some((start, source_start)) = self.alt_since.take() {
+                    let elapsed = match (source_start, source_time) {
+                        (Some(a), Some(b)) => b.checked_sub(a),
+                        _ => now.checked_duration_since(start),
+                    };
+                    // Once a preview has appeared, releasing it must always hide it.
+                    self.tapped ^= !self.peeked && elapsed.is_some_and(|d| d < Self::HOLD);
+                }
+            }
+        }
+    }
+
+    pub fn take_alt(&mut self, focused: bool, now: Instant) -> AltGesture {
+        if !focused {
+            self.cancel_alt();
+        }
+        let held = self.alt_since.is_some_and(|(start, _)| now.duration_since(start) >= Self::HOLD);
+        self.peeked |= held;
+        AltGesture {
+            tapped: std::mem::take(&mut self.tapped),
+            held,
+            waiting: self.alt_since.is_some() && !held,
+        }
+    }
+
+    fn cancel_alt(&mut self) {
+        self.alt_since = None;
+        self.tapped = false;
+    }
+}
+
 pub struct EvdevSource {
     devices: Vec<DevEntry>,
     queue: VecDeque<KeyEvent>,
@@ -91,7 +157,7 @@ pub struct EvdevSource {
     ctrl: bool,
     alt: bool,
     esc_down_since: Option<Instant>,
-    held_codes: Vec<u16>,
+    keys: KeyState,
     swallowed_codes: Vec<u16>,
     had_key_press: bool,
     /// `Opt+Tab` was pressed: the switcher's key in a terminal, which keeps `Tab`.
@@ -213,7 +279,7 @@ impl EvdevSource {
             ctrl: false,
             alt: false,
             esc_down_since: None,
-            held_codes: Vec::new(),
+            keys: KeyState::default(),
             swallowed_codes: Vec::new(),
             had_key_press: false,
             alt_tab: false,
@@ -401,13 +467,19 @@ impl EvdevSource {
         }
     }
 
-    fn process_ev_key(&mut self, is_tca8418: bool, code: u16, value: i32, bl_off: bool) {
-        if value == 1 {
-            if !self.held_codes.contains(&code) {
-                self.held_codes.push(code);
+    fn process_ev_key(
+        &mut self,
+        is_tca8418: bool,
+        code: u16,
+        value: i32,
+        bl_off: bool,
+        at: Option<Duration>,
+    ) {
+        if matches!(value, 0 | 1) {
+            self.keys.edge(code, value == 1, Instant::now(), at);
+            if bl_off {
+                self.keys.cancel_alt();
             }
-        } else if value == 0 {
-            self.held_codes.retain(|&c| c != code);
         }
 
         // Always keep modifier release state synchronized even while a wake key is swallowed.
@@ -601,10 +673,15 @@ impl EvdevSource {
                         self.buf[idx + 23],
                     ]);
                     if kind == EV_KEY {
+                        // input_event starts with a 64-bit timeval on this target.
+                        let sec = u64::from_ne_bytes(self.buf[idx..idx + 8].try_into().unwrap());
+                        let us =
+                            u64::from_ne_bytes(self.buf[idx + 8..idx + 16].try_into().unwrap());
+                        let at = Duration::from_secs(sec).checked_add(Duration::from_micros(us));
                         if external {
-                            self.process_external_key(code, value, bl_off);
+                            self.process_external_key(code, value, bl_off, at);
                         } else {
-                            self.process_ev_key(is_tca8418, code, value, bl_off);
+                            self.process_ev_key(is_tca8418, code, value, bl_off, at);
                         }
                     }
                 }
@@ -614,6 +691,7 @@ impl EvdevSource {
             }
         }
         for idx in dead.into_iter().rev() {
+            self.keys = KeyState::default();
             let gone = self.devices.swap_remove(idx);
             if gone.external {
                 // Its held keys will never come up.
@@ -628,13 +706,12 @@ impl EvdevSource {
     }
 
     /// One key of an external keyboard.
-    fn process_external_key(&mut self, code: u16, value: i32, bl_off: bool) {
-        if value == 1 {
-            if !self.held_codes.contains(&code) {
-                self.held_codes.push(code);
+    fn process_external_key(&mut self, code: u16, value: i32, bl_off: bool, at: Option<Duration>) {
+        if matches!(value, 0 | 1) {
+            self.keys.edge(code, value == 1, Instant::now(), at);
+            if bl_off {
+                self.keys.cancel_alt();
             }
-        } else if value == 0 {
-            self.held_codes.retain(|&c| c != code);
         }
         if matches!(value, 0 | 1) {
             if let Some(map) = self.ext.xkb.as_mut() {
@@ -792,6 +869,10 @@ impl EvdevSource {
         }
     }
 
+    pub fn take_alt(&mut self, focused: bool, now: Instant) -> AltGesture {
+        self.keys.take_alt(focused, now)
+    }
+
     /// Pop the next physical character/key typing event (for `Screen::TextInput`).
     pub fn poll_typed(&mut self) -> Option<TypedEvent> {
         if self.typed.is_empty() {
@@ -845,6 +926,7 @@ impl EvdevSource {
     pub fn discard_cooked(&mut self) {
         self.queue.clear();
         self.typed.clear();
+        self.keys.cancel_alt();
     }
 
     /// Clear queued semantic navigation events when consuming `poll_typed` directly.
@@ -858,6 +940,7 @@ impl EvdevSource {
         self.drain();
         self.queue.clear();
         self.typed.clear();
+        self.keys.cancel_alt();
         self.raw_keys.clear();
         self.ext.keys.clear();
         self.esc_down_since = None;
@@ -878,13 +961,14 @@ impl EvdevSource {
     /// are silently discarded until lifted.
     pub fn swallow_wake_and_clear(&mut self) {
         self.drain();
-        for &code in &self.held_codes {
+        for &code in &self.keys.held {
             if !self.swallowed_codes.contains(&code) {
                 self.swallowed_codes.push(code);
             }
         }
         self.queue.clear();
         self.typed.clear();
+        self.keys.cancel_alt();
         self.raw_keys.clear();
         self.ext.keys.clear();
         self.esc_down_since = None;
@@ -915,6 +999,7 @@ impl EvdevSource {
         self.drain();
         self.queue.clear();
         self.typed.clear();
+        self.keys.cancel_alt();
         self.raw_keys.clear();
         self.ext.keys.clear();
         self.esc_down_since.is_some_and(|t| t.elapsed() >= limit)
@@ -1547,7 +1632,7 @@ mod tests {
             ctrl: false,
             alt: false,
             esc_down_since: None,
-            held_codes: Vec::new(),
+            keys: KeyState::default(),
             swallowed_codes: Vec::new(),
             had_key_press: false,
             alt_tab: false,
@@ -1559,10 +1644,76 @@ mod tests {
     }
 
     #[test]
+    fn alt_taps_and_holds_survive_poll_boundaries() {
+        let mut keys = KeyState::default();
+        let start = Instant::now();
+        let later = |ms| start + Duration::from_millis(ms);
+        keys.edge(KEY_LEFTALT, true, start, None);
+        keys.edge(KEY_LEFTALT, false, later(299), None);
+        assert!(keys.take_alt(true, later(400)).tapped);
+        assert_eq!(keys.take_alt(true, later(401)), AltGesture::default());
+        keys.edge(KEY_LEFTALT, true, later(500), None);
+        keys.edge(KEY_LEFTALT, true, later(700), None);
+        assert!(!keys.take_alt(true, later(799)).held);
+        assert!(keys.take_alt(true, later(800)).held);
+        keys.edge(KEY_LEFTALT, false, later(810), None);
+        assert_eq!(keys.take_alt(true, later(820)), AltGesture::default());
+    }
+
+    #[test]
+    fn delayed_alt_release_never_leaves_a_peek_visible() {
+        let mut keys = KeyState::default();
+        let start = Instant::now();
+        let stamp = |ms| Some(Duration::from_millis(ms));
+        for ms in [300, 307, 800] {
+            keys.edge(KEY_LEFTALT, true, start, stamp(1000));
+            keys.edge(KEY_LEFTALT, false, start, stamp(1000 + ms));
+            assert_eq!(keys.take_alt(true, start), AltGesture::default());
+        }
+        // Old clients only supply the time of arrival, independent of polling.
+        let later = start + Duration::from_millis(307);
+        keys.edge(KEY_LEFTALT, true, start, None);
+        keys.edge(KEY_LEFTALT, false, later, None);
+        assert_eq!(keys.take_alt(true, later), AltGesture::default());
+        keys.edge(KEY_LEFTALT, true, start, stamp(10));
+        assert!(keys.take_alt(true, later).held);
+        keys.edge(KEY_LEFTALT, false, later, stamp(250));
+        assert_eq!(keys.take_alt(true, later), AltGesture::default());
+        keys.edge(KEY_LEFTALT, true, start, stamp(10));
+        keys.edge(KEY_LEFTALT, false, start, stamp(309));
+        assert!(keys.take_alt(true, later).tapped);
+    }
+
+    #[test]
+    fn wake_chords_and_lost_focus_never_reveal() {
+        let mut ev = dummy_source();
+        for code in [KEY_TAB, KEY_LEFTCTRL, 30] {
+            for order in [[KEY_LEFTALT, code], [code, KEY_LEFTALT]] {
+                for key in order {
+                    ev.process_ev_key(true, key, 1, false, None);
+                }
+                for key in order {
+                    ev.process_ev_key(true, key, 0, false, None);
+                }
+                assert_eq!(ev.take_alt(true, Instant::now()), AltGesture::default());
+            }
+        }
+        ev.process_ev_key(true, KEY_LEFTALT, 1, true, None);
+        ev.process_ev_key(true, KEY_LEFTALT, 0, false, None);
+        ev.process_external_key(KEY_RIGHTALT, 1, false, None);
+        ev.process_external_key(KEY_RIGHTALT, 0, false, None);
+        assert_eq!(ev.take_alt(true, Instant::now()), AltGesture::default());
+        ev.process_external_key(KEY_LEFTALT, 1, false, None);
+        ev.take_alt(false, Instant::now());
+        ev.process_external_key(KEY_LEFTALT, 0, false, None);
+        assert_eq!(ev.take_alt(true, Instant::now()), AltGesture::default());
+    }
+
+    #[test]
     fn opt_tab_asks_for_the_switcher_and_tab_alone_does_not() {
         let mut ev = dummy_source();
-        ev.process_ev_key(true, KEY_TAB, 1, false);
-        ev.process_ev_key(true, KEY_TAB, 0, false);
+        ev.process_ev_key(true, KEY_TAB, 1, false, None);
+        ev.process_ev_key(true, KEY_TAB, 0, false, None);
         assert!(!ev.alt_tab);
         assert_eq!(
             ev.queue.drain(..).map(|k| (k.key, k.down)).collect::<Vec<_>>(),
@@ -1570,19 +1721,19 @@ mod tests {
         );
 
         // Opt+Tab: noted for a terminal, and still the switcher's key in our screens.
-        ev.process_ev_key(true, KEY_LEFTALT, 1, false);
-        ev.process_ev_key(true, KEY_TAB, 1, false);
-        ev.process_ev_key(true, KEY_TAB, 0, false);
-        ev.process_ev_key(true, KEY_LEFTALT, 0, false);
+        ev.process_ev_key(true, KEY_LEFTALT, 1, false, None);
+        ev.process_ev_key(true, KEY_TAB, 1, false, None);
+        ev.process_ev_key(true, KEY_TAB, 0, false, None);
+        ev.process_ev_key(true, KEY_LEFTALT, 0, false, None);
         assert!(std::mem::take(&mut ev.alt_tab));
         assert_eq!(ev.queue.len(), 2);
         assert!(ev.typed.is_empty());
 
         // Ctrl+Opt+Tab is neither.
         ev.queue.clear();
-        ev.process_ev_key(true, KEY_LEFTCTRL, 1, false);
-        ev.process_ev_key(true, KEY_LEFTALT, 1, false);
-        ev.process_ev_key(true, KEY_TAB, 1, false);
+        ev.process_ev_key(true, KEY_LEFTCTRL, 1, false, None);
+        ev.process_ev_key(true, KEY_LEFTALT, 1, false, None);
+        ev.process_ev_key(true, KEY_TAB, 1, false, None);
         assert!(ev.queue.is_empty());
     }
 
@@ -1590,21 +1741,21 @@ mod tests {
     fn wake_swallow_drops_held_repeats_and_release_then_passes_next_press() {
         let mut ev = dummy_source();
         // Press KEY_DOWN (108) while backlight is off
-        ev.process_ev_key(true, 108, 1, true);
+        ev.process_ev_key(true, 108, 1, true, None);
         assert!(ev.take_key_activity());
         ev.swallow_wake_and_clear();
         assert!(ev.queue.is_empty());
         assert!(ev.typed.is_empty());
 
         // Auto-repeat (value == 2) and release (value == 0) of the wake key must be swallowed
-        ev.process_ev_key(true, 108, 2, false);
-        ev.process_ev_key(true, 108, 0, false);
+        ev.process_ev_key(true, 108, 2, false, None);
+        ev.process_ev_key(true, 108, 0, false, None);
         assert!(ev.queue.is_empty());
         assert!(ev.typed.is_empty());
         assert!(!ev.take_key_activity());
 
         // Subsequent intentional press while screen is on works normally
-        ev.process_ev_key(true, 108, 1, false);
+        ev.process_ev_key(true, 108, 1, false, None);
         assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Down, down: true }));
     }
 
@@ -1612,15 +1763,15 @@ mod tests {
     fn fast_tap_completed_before_wake_clear_does_not_poison_next_release() {
         let mut ev = dummy_source();
         // Fast tap of KEY_5 (code 6 -> FlipperKey::View): press + release in same batch
-        ev.process_ev_key(true, 6, 1, true);
-        ev.process_ev_key(true, 6, 0, true);
+        ev.process_ev_key(true, 6, 1, true, None);
+        ev.process_ev_key(true, 6, 0, true, None);
         assert!(ev.take_key_activity());
         ev.swallow_wake_and_clear();
         assert!(ev.swallowed_codes.is_empty());
 
         // Next tap after screen wakes delivers both press and release intact
-        ev.process_ev_key(true, 6, 1, false);
-        ev.process_ev_key(true, 6, 0, false);
+        ev.process_ev_key(true, 6, 1, false, None);
+        ev.process_ev_key(true, 6, 0, false, None);
         assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::View, down: true }));
         assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::View, down: false }));
     }
@@ -1629,14 +1780,14 @@ mod tests {
     fn non_flipper_letter_key_signals_wake_activity_and_is_swallowed() {
         let mut ev = dummy_source();
         // KEY_T (20) has no FlipperKey mapping, yet must report wake activity and clear typed
-        ev.process_ev_key(true, 20, 1, true);
+        ev.process_ev_key(true, 20, 1, true, None);
         assert!(ev.queue.is_empty());
         assert_eq!(ev.typed.len(), 1);
         assert!(ev.take_key_activity());
         ev.swallow_wake_and_clear();
         assert!(ev.typed.is_empty());
-        ev.process_ev_key(true, 20, 2, false);
-        ev.process_ev_key(true, 20, 0, false);
+        ev.process_ev_key(true, 20, 2, false, None);
+        ev.process_ev_key(true, 20, 0, false, None);
         assert!(ev.typed.is_empty());
     }
 
@@ -1645,8 +1796,8 @@ mod tests {
         let mut ev = dummy_source();
         // `5`, `x`, `q`, Space, Tab and F8 are buttons on the keypad, not here.
         for code in [6u16, 45, 16, 57, 15, 66] {
-            ev.process_external_key(code, 1, false);
-            ev.process_external_key(code, 0, false);
+            ev.process_external_key(code, 1, false, None);
+            ev.process_external_key(code, 0, false, None);
         }
         assert!(ev.queue.is_empty(), "{:?}", ev.queue);
         let typed: Vec<_> = ev.typed.drain(..).collect();
@@ -1660,7 +1811,7 @@ mod tests {
             ]
         );
         // The keypad still has them.
-        ev.process_ev_key(true, 6, 1, false);
+        ev.process_ev_key(true, 6, 1, false, None);
         assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::View, down: true }));
     }
 
@@ -1669,8 +1820,8 @@ mod tests {
         let mut ev = dummy_source();
         for (code, key) in [(108u16, FlipperKey::Down), (28, FlipperKey::Ok), (1, FlipperKey::Back)]
         {
-            ev.process_external_key(code, 1, false);
-            ev.process_external_key(code, 0, false);
+            ev.process_external_key(code, 1, false, None);
+            ev.process_external_key(code, 0, false, None);
             assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key, down: true }));
             assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key, down: false }));
         }
@@ -1680,31 +1831,31 @@ mod tests {
     fn passthrough_hands_the_app_raw_keys_and_keeps_arrows_as_buttons() {
         let mut ev = dummy_source();
         ev.set_ext_passthrough(true);
-        ev.process_external_key(45, 1, false); // x
-        ev.process_external_key(45, 2, false);
-        ev.process_external_key(45, 0, false);
+        ev.process_external_key(45, 1, false, None); // x
+        ev.process_external_key(45, 2, false, None);
+        ev.process_external_key(45, 0, false, None);
         assert!(ev.queue.is_empty());
         assert!(ev.typed.is_empty());
         let raw: Vec<_> = ev.ext.keys.drain(..).map(|r| (r.code, r.value)).collect();
         assert_eq!(raw, vec![(45, 1), (45, 0)]);
 
-        ev.process_external_key(103, 1, false); // Up
-        ev.process_external_key(103, 0, false);
+        ev.process_external_key(103, 1, false, None); // Up
+        ev.process_external_key(103, 0, false, None);
         assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Up, down: true }));
         assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Up, down: false }));
         assert!(ev.ext.keys.is_empty());
 
         // Shift+Up is the app's, all of it.
-        ev.process_external_key(KEY_LEFTSHIFT, 1, false);
-        ev.process_external_key(103, 1, false);
-        ev.process_external_key(103, 0, false);
-        ev.process_external_key(KEY_LEFTSHIFT, 0, false);
+        ev.process_external_key(KEY_LEFTSHIFT, 1, false, None);
+        ev.process_external_key(103, 1, false, None);
+        ev.process_external_key(103, 0, false, None);
+        ev.process_external_key(KEY_LEFTSHIFT, 0, false, None);
         assert!(ev.queue.is_empty());
         let raw: Vec<_> = ev.ext.keys.drain(..).map(|r| r.code).collect();
         assert_eq!(raw, vec![KEY_LEFTSHIFT, 103, 103, KEY_LEFTSHIFT]);
 
         ev.set_ext_passthrough(false);
-        ev.process_external_key(45, 1, false);
+        ev.process_external_key(45, 1, false, None);
         assert!(ev.ext.keys.is_empty());
         assert_eq!(ev.typed.pop_front(), Some(TypedEvent::Char('x')));
     }
@@ -1713,13 +1864,13 @@ mod tests {
     fn external_keys_belong_to_the_desktop_while_it_has_them() {
         let mut ev = dummy_source();
         ev.ext.desktop_owns = true;
-        ev.process_external_key(108, 1, false);
-        ev.process_external_key(30, 1, false);
+        ev.process_external_key(108, 1, false, None);
+        ev.process_external_key(30, 1, false, None);
         assert!(ev.queue.is_empty());
         assert!(ev.typed.is_empty());
         assert!(!ev.take_key_activity());
         // The keypad is still the handheld's.
-        ev.process_ev_key(true, 108, 1, false);
+        ev.process_ev_key(true, 108, 1, false, None);
         assert_eq!(ev.queue.pop_front(), Some(KeyEvent { key: FlipperKey::Down, down: true }));
     }
 }

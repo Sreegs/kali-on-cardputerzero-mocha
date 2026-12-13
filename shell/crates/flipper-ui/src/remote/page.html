@@ -630,8 +630,12 @@ async function pump() {
   }
   sending = false;
 }
-function send(evdev, down, ch) {
-  queue.push(ch ? { evdev, down, ch } : { evdev, down });
+function send(evdev, down, ch, eventTime) {
+  const key = { evdev, down };
+  if (ch) key.ch = ch;
+  // Measure Alt at the keyboard, before requests wait in the send queue.
+  if (evdev === ALT && eventTime !== undefined) key.time_us = Math.round(eventTime * 1000);
+  queue.push(key);
   pump();
 }
 
@@ -749,7 +753,7 @@ addEventListener('keydown', (e) => {
     if ([CTRL, 97].includes(named)) held.add(CTRL);
     if (named === ALT) held.add(ALT);
     if (named === ALTGR) held.add(ALTGR);
-    send(named, true);
+    send(named, true, undefined, e.timeStamp);
     sentFor.set(e.code, named);
     return;
   }
@@ -776,13 +780,15 @@ addEventListener('keyup', (e) => {
   if (ev === CTRL || ev === 97) held.delete(CTRL);
   if (ev === ALT) held.delete(ALT);
   if (ev === ALTGR) held.delete(ALTGR);
-  send(ev, false);
+  send(ev, false, undefined, e.timeStamp);
 });
 
 // Leaving the page lets go of everything, so no key stays down on the device.
 addEventListener('blur', () => {
   for (const code of [...lit.keys()]) unlight(code);
-  for (const ev of sentFor.values()) send(ev, false);
+  // A window switch can steal Alt+Tab before the page sees Tab.
+  for (const evdev of sentFor.values()) queue.push({evdev, down: false, cancelled: true});
+  pump();
   sentFor.clear();
   held.clear();
 });

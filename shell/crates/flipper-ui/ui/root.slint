@@ -222,6 +222,8 @@ export component Root inherits Window {
     in property <string> kb_warning;
     in property <string> kb_verb;
     in property <bool> kb_secret;
+    in property <bool> kb_revealed;
+    in property <bool> kb_peeking;
     in property <int> kb_pressed_slot: -1;
     in property <int> kb_discard: -1;
 
@@ -527,6 +529,9 @@ export component Root inherits Window {
         cursor_dx: root.kb_cursor_dx;
         cursor_on: root.kb_cursor_on;
         verb: root.kb_verb;
+        reveal: root.kb_secret;
+        visible_value: root.kb_revealed;
+        peeking: root.kb_peeking;
         discard: root.kb_discard;
     }
 

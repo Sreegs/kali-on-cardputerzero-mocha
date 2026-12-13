@@ -14,6 +14,33 @@ pub enum Kind {
     Text,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reveal {
+    #[default]
+    Masked,
+    Shown,
+    Peeking,
+}
+
+impl Reveal {
+    /// A hold never changes the latched choice. Leaving cancels both.
+    pub fn update(&mut self, focused: bool, tapped: bool, held: bool) -> bool {
+        let shown = (*self == Self::Shown) ^ tapped;
+        let next = if !focused {
+            Self::Masked
+        } else if shown {
+            Self::Shown
+        } else if held {
+            Self::Peeking
+        } else {
+            Self::Masked
+        };
+        let changed = *self != next;
+        *self = next;
+        changed
+    }
+}
+
 impl Kind {
     pub fn secret(self) -> bool {
         matches!(self, Self::Password { .. } | Self::Pin)
@@ -28,7 +55,7 @@ impl Kind {
         }
     }
 
-    pub fn apply(self, screen: &Root, input: &TextInput, cursor_on: bool) {
+    pub fn apply(self, screen: &Root, input: &TextInput, reveal: Reveal, cursor_on: bool) {
         let count = input.text.chars().count();
         let (over, verb, example, hint) = match self {
             Self::Password { retry } => {
@@ -55,8 +82,9 @@ impl Kind {
         };
         // Fit the mask itself. Cursor positions are character indices and
         // must reveal neither the widths nor the bytes of the hidden glyphs.
+        let shown = self.secret() && reveal != Reveal::Masked;
         let masked;
-        let value = if self.secret() {
+        let value = if self.secret() && !shown {
             masked = "*".repeat(count);
             &masked
         } else {
@@ -73,6 +101,8 @@ impl Kind {
         screen.set_kb_warning(self.warning(&input.text).into());
         screen.set_kb_verb(verb.into());
         screen.set_kb_secret(self.secret());
+        screen.set_kb_revealed(shown);
+        screen.set_kb_peeking(shown && reveal == Reveal::Peeking);
         screen.set_kb_discard(input.discard.map_or(-1, |at| at as i32));
     }
 }
@@ -80,6 +110,25 @@ impl Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tap_stays_visible_until_toggled_or_unfocused() {
+        let mut reveal = Reveal::Masked;
+        assert!(reveal.update(true, true, false));
+        assert!(!reveal.update(true, false, false));
+        assert!(!reveal.update(true, false, true));
+        assert!(!reveal.update(true, false, false));
+        assert_eq!(reveal, Reveal::Shown);
+        assert!(reveal.update(true, true, false));
+        assert_eq!(reveal, Reveal::Masked);
+        assert!(reveal.update(true, false, true));
+        assert_eq!(reveal, Reveal::Peeking);
+        assert!(reveal.update(true, false, false));
+        assert_eq!(reveal, Reveal::Masked);
+        reveal.update(true, true, false);
+        assert!(reveal.update(false, false, true));
+        assert_eq!(reveal, Reveal::Masked);
+    }
 
     #[test]
     fn field_changes_reset_the_chrome_and_never_send_masked_text_to_slint() {
@@ -91,20 +140,26 @@ mod tests {
         screen.set_screen(Screen::TextInput);
         let mut input = TextInput::draft("Password", "abé12345");
         let password = Kind::Password { retry: None };
-        password.apply(&screen, &input, true);
+        password.apply(&screen, &input, Reveal::Masked, true);
         assert_eq!(screen.get_kb_text(), "********");
         assert_eq!(screen.get_kb_verb(), "Join");
         assert!(screen.get_kb_warning().is_empty());
+        let hidden = render_frame(&window).unwrap();
+        password.apply(&screen, &input, Reveal::Peeking, true);
+        assert_eq!(screen.get_kb_text(), input.text.as_str());
+        assert!(screen.get_kb_peeking());
+        assert!(render_frame(&window).unwrap() != hidden);
         input.type_backspace();
-        password.apply(&screen, &input, true);
+        password.apply(&screen, &input, Reveal::Masked, true);
         assert!(!screen.get_kb_warning().is_empty());
         let pin = TextInput::draft("Set PIN", "004219");
-        Kind::Pin.apply(&screen, &pin, true);
+        Kind::Pin.apply(&screen, &pin, Reveal::Masked, true);
         assert_eq!(screen.get_kb_text(), "******");
         assert_eq!(screen.get_kb_verb(), "Save");
         assert!(screen.get_kb_warning().is_empty());
+        assert!(!screen.get_kb_peeking());
         assert_eq!(pin.text, "004219");
-        Kind::Text.apply(&screen, &input, true);
+        Kind::Text.apply(&screen, &input, Reveal::Masked, true);
         assert_eq!(screen.get_kb_text(), input.text.as_str());
         assert!(!screen.get_kb_secret());
         assert_eq!(screen.get_kb_verb(), "Done");
@@ -116,7 +171,7 @@ mod tests {
                 screen.global::<flipper_ui::ui::FlipperTheme>(),
                 choice.palette()
             );
-            Kind::Pin.apply(&screen, &short, false);
+            Kind::Pin.apply(&screen, &short, Reveal::Masked, false);
             let with_message = render_frame(&window).unwrap();
             screen.set_kb_warning(" ".into());
             assert!(render_frame(&window).unwrap() != with_message, "{choice:?}");

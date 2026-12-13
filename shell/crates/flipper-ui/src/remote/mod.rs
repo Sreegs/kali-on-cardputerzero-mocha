@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::pixel::Gray8;
 use crate::pixel::Rect;
@@ -232,6 +232,10 @@ pub struct RawKeyEvent {
     pub evdev: u16,
     pub down: bool,
     pub ch: Option<char>,
+    /// A synthetic release on browser blur must never act as a tap.
+    pub cancelled: bool,
+    pub received_at: Instant,
+    pub source_time: Option<Duration>,
 }
 
 pub struct RemoteView {
@@ -806,7 +810,7 @@ fn serve(
         ("POST", "/input") => {
             let mut body = vec![0; content_length.min(MAX_INPUT_BODY)];
             reader.read_exact(&mut body)?;
-            if let Some(raw) = parse_raw_input(&body) {
+            if let Some(raw) = parse_raw_input(&body, Instant::now()) {
                 let _ = raw_tx.send(raw);
             } else if let Some(event) = parse_input(&body) {
                 let _ = tx.send(event);
@@ -1038,21 +1042,23 @@ fn parse_input(body: &[u8]) -> Option<KeyEvent> {
 }
 
 /// Minimal parse of `{"evdev":28,"down":true,"ch":"a"}` for Direct Keyboard Mode.
-fn parse_raw_input(body: &[u8]) -> Option<RawKeyEvent> {
+fn parse_raw_input(body: &[u8], received_at: Instant) -> Option<RawKeyEvent> {
     let text = std::str::from_utf8(body).ok()?;
-    let at = text.find("\"evdev\"")? + 7;
-    let rest = text[at..].trim_start().strip_prefix(':')?.trim_start();
-    let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if digits_len == 0 {
-        return None;
-    }
-    let evdev: u16 = rest[..digits_len].parse().ok()?;
+    let number = |key: &str| -> Option<u64> {
+        let rest = text.split_once(key)?.1.trim_start().strip_prefix(':')?.trim_start();
+        let end = rest.bytes().take_while(u8::is_ascii_digit).count();
+        rest[..end].parse().ok()
+    };
+    let evdev = u16::try_from(number("\"evdev\"")?).ok()?;
+    let source_time = number("\"time_us\"").map(Duration::from_micros);
     if evdev == 0 || evdev > 248 {
         return None;
     }
     let down = text.contains("\"down\":true") || text.contains("\"down\": true");
     let ch = field(text, "ch").and_then(|s| s.chars().next());
-    Some(RawKeyEvent { evdev, down, ch })
+    let cancelled =
+        !down && (text.contains("\"cancelled\":true") || text.contains("\"cancelled\": true"));
+    Some(RawKeyEvent { evdev, down, ch, cancelled, received_at, source_time })
 }
 
 /// A static body with an explicit cache lifetime.
@@ -1253,22 +1259,48 @@ mod tests {
 
     #[test]
     fn parses_semantic_and_raw_keyboard_inputs() {
+        let received_at = Instant::now();
+        let parse = |body: &[u8]| parse_raw_input(body, received_at);
+        let timed = parse(br#"{"evdev":56,"down":true,"time_us":456789}"#).unwrap();
+        assert_eq!(timed.source_time, Some(Duration::from_micros(456789)));
         assert_eq!(
             parse_input(br#"{"key":"up","down":true}"#),
             Some(KeyEvent { key: FlipperKey::Up, down: true })
         );
         assert_eq!(
-            parse_raw_input(br#"{"evdev":30,"down":true,"ch":"A"}"#),
-            Some(RawKeyEvent { evdev: 30, down: true, ch: Some('A') })
+            parse(br#"{"evdev":30,"down":true,"ch":"A"}"#),
+            Some(RawKeyEvent {
+                received_at,
+                source_time: None,
+                cancelled: false,
+                evdev: 30,
+                down: true,
+                ch: Some('A')
+            })
         );
         assert_eq!(
-            parse_raw_input(br#"{"evdev":28,"down":false}"#),
-            Some(RawKeyEvent { evdev: 28, down: false, ch: None })
+            parse(br#"{"evdev":28,"down":false}"#),
+            Some(RawKeyEvent {
+                received_at,
+                source_time: None,
+                cancelled: false,
+                evdev: 28,
+                down: false,
+                ch: None
+            })
         );
         assert_eq!(
-            parse_raw_input(br#"{"evdev":40,"down":true,"ch":"\""}"#),
-            Some(RawKeyEvent { evdev: 40, down: true, ch: Some('"') })
+            parse(br#"{"evdev":40,"down":true,"ch":"\""}"#),
+            Some(RawKeyEvent {
+                received_at,
+                source_time: None,
+                cancelled: false,
+                evdev: 40,
+                down: true,
+                ch: Some('"')
+            })
         );
-        assert_eq!(parse_raw_input(br#"{"evdev":0,"down":true}"#), None);
+        assert!(parse(br#"{"evdev":56,"down":false,"cancelled":true}"#).unwrap().cancelled);
+        assert_eq!(parse(br#"{"evdev":0,"down":true}"#), None);
     }
 }

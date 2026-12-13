@@ -54,6 +54,9 @@ component KeyHint inherits Rectangle {
 export component FieldPrompt inherits Rectangle {
     in property <int> discard: -1;
     in property <string> verb;
+    in property <bool> peeking;
+    in property <bool> reveal;
+    in property <bool> visible_value;
 
     in property <string> title;
     in property <string> hint;
@@ -128,6 +131,14 @@ export component FieldPrompt inherits Rectangle {
             key: "Esc";
             action: "Cancel";
             pressed: root.pressed_slot == 0;
+        }
+        if root.reveal: KeyHint {
+            x: Math.floor((root.body_w - self.width) / 2 / 1px) * 1px - 1px;
+            y: root.keys_y;
+            key: "Alt";
+            action: root.peeking ? "Release to hide" : root.visible_value ? "Hide" : "Show";
+            primary: root.visible_value;
+            pressed: root.peeking;
         }
         KeyHint {
             x: root.left + root.input_w - self.width;

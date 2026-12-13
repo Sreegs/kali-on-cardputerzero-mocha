@@ -3911,7 +3911,7 @@ fn png(
     if let Some(name) =
         which.as_deref().filter(|n| n.starts_with("passphrase") || *n == "kvm-pin-edit")
     {
-        use cz::prompt::Kind;
+        use cz::prompt::{Kind, Reveal};
         let (kind, title, value) = match name {
             "kvm-pin-edit" => (Kind::Pin, cz::kvm_pin::TITLE, "004219".to_string()),
             "passphrase-new" => {
@@ -3927,7 +3927,7 @@ fn png(
             ),
         };
         let input = flipper_ui::keyboard::TextInput::draft(title, &value);
-        kind.apply(&screen, &input, true);
+        kind.apply(&screen, &input, Reveal::Masked, true);
         screen.set_screen(Screen::TextInput);
     }
     if modal {
@@ -4416,6 +4416,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
     }
+    let mut reveal = cz::prompt::Reveal::default();
+    #[cfg(feature = "remote")]
+    let mut remote_keys = flipper_ui::evdev::KeyState::default();
     let mut kb_for = KbFor::Passphrase { ssid: String::new(), retry: None };
     let mut kb_dirty = false;
     let mut kb_cursor_shown = false;
@@ -5429,6 +5432,40 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
 
         lock.drop_spent(&mut pending_remote);
+
+        // Observe both edges before Tab is routed to the switcher. Modifier
+        // gestures never enter the navigation or character queues.
+        let now = Instant::now();
+        let focused = screen.get_screen() == Screen::TextInput
+            && kb_for.kind().secret()
+            && !lock.locked
+            && dialog.is_none()
+            && switcher.is_none()
+            && !press.showing();
+        #[cfg(feature = "wayland")]
+        let focused = focused && wl_front.is_none();
+        let alt = input.as_mut().map(|ev| ev.take_alt(focused, now)).unwrap_or_default();
+        #[cfg(feature = "remote")]
+        let alt = {
+            if !focused || !web.as_ref().is_some_and(|view| view.viewers() > 0) {
+                remote_keys = Default::default();
+            } else {
+                for raw in &pending_remote_raw {
+                    if raw.cancelled {
+                        remote_keys = Default::default();
+                    } else {
+                        remote_keys.edge(raw.evdev, raw.down, raw.received_at, raw.source_time);
+                    }
+                }
+            }
+            let remote = remote_keys.take_alt(focused, now);
+            flipper_ui::evdev::AltGesture {
+                tapped: alt.tapped ^ remote.tapped,
+                held: alt.held || remote.held,
+                waiting: alt.waiting || remote.waiting,
+            }
+        };
+        kb_dirty |= reveal.update(focused, alt.tapped, alt.held);
 
         if lock.locked {
             if let Some(ev_src) = input.as_mut() {
@@ -6865,8 +6902,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 continue;
             }
 
-            // The keyboard is the one screen that cares when a key is let go: a
-            // held OK on the shift key latches caps lock.
+            // Release events also end a held password reveal on the Wi-Fi page.
             if !event.down {
                 if swallow_release == Some(event.key) {
                     swallow_release = None;
@@ -10212,19 +10248,26 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         screen.set_idle_pressed_slot(press.soft_slot());
         screen.set_menu_pressed_slot(press.soft_slot());
         screen.set_app_pressed_slot(press.soft_slot());
+        // A switch, lock or exit can happen after input was polled. Mask
+        // before painting that same frame, including any modal backdrop.
         let typing = screen.get_screen() == Screen::TextInput;
+        if !typing || lock.locked || switcher.is_some() || dialog.is_some() || press.showing() {
+            kb_dirty |= reveal.update(false, false, false);
+        }
         if typing {
             if let Some(input) = kb.as_mut() {
                 let cursor_on = input.cursor_visible();
                 if kb_dirty || cursor_on != kb_cursor_shown {
                     kb_dirty = false;
                     kb_cursor_shown = cursor_on;
-                    kb_for.kind().apply(&screen, input, cursor_on);
+                    kb_for.kind().apply(&screen, input, reveal, cursor_on);
                 }
             }
         } else if screen.get_kb_secret() {
             screen.set_kb_text("".into());
             screen.set_kb_secret(false);
+            screen.set_kb_revealed(false);
+            screen.set_kb_peeking(false);
             kb_dirty = true;
         }
         screen.set_kb_pressed_slot(press.soft_slot());
@@ -10391,7 +10434,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         let wl_starting = wl_front.is_some() && !wl_drawn;
         #[cfg(not(feature = "wayland"))]
         let wl_starting = false;
-        let busy_ui = wl_starting
+        // Poll at the interactive rate only while waiting for a possible peek.
+        let busy_ui = alt.waiting
+            || wl_starting
             || switcher.as_ref().is_some_and(|s| s.animating())
             || installing.is_some()
             || uninstalling.is_some()
