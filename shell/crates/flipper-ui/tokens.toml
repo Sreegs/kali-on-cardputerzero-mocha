@@ -67,6 +67,7 @@ press_bg      = "#2c84f5"   # pressed row & SoftButton inverted fill
 press_fg      = "#ffffff"   # pressed row & SoftButton inverted ink
 accent        = "#38bcff"   # active status text, breadcrumbs, spinners & focus stroke
 status_low    = "#f84e5c"   # critical <=15% battery warning in StatusBar
+input_error   = "#f84e5c"   # validation text on the prompt background
 
 # Legacy aliases retained for downstream compatibility.
 kali_panel    = "#0f1626"
@@ -130,6 +131,7 @@ press_bg      = "#000000"
 press_fg      = "#ff8200"
 accent        = "#000000"
 status_low    = "#ff8200"
+input_error   = "#000000"   # validation text on the prompt background
 kali_panel    = "#ff8200"
 kali_sel_bg   = "#ff8200"
 kali_tab_act  = "#000000"
@@ -191,6 +193,7 @@ press_bg      = "#000000"
 press_fg      = "#ffffff"
 accent        = "#000000"
 status_low    = "#ffffff"
+input_error   = "#000000"   # validation text on the prompt background
 kali_panel    = "#ffffff"
 kali_sel_bg   = "#ffffff"
 kali_tab_act  = "#000000"
@@ -478,6 +481,7 @@ kb_input_pad        = 6
 kb_input_min_w      = 160
 kb_input_max_w      = 296
 kb_input_h          = 18
+kb_keycap_h         = 15
 kb_input_gap        = 20
 kb_warning_gap      = 7
 kb_warning_line_h   = 12
@@ -590,6 +594,7 @@ box   = 4
 
 [timing]
 press_flash_ms   = 12
+kb_key_flash_ms  = 65
 toast_ms         = 1600
 notice_ms        = 1000
 chevron_flash_ms = 120

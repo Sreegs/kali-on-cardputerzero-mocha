@@ -15,11 +15,12 @@ import { EthernetBody, EthLink, EthDetailRow } from "ethernet.slint";
 import { WifiBody, WifiRow, WifiNetRow, WifiDetailRow } from "wifi.slint";
 import { PortraitBar } from "portrait.slint";
 import { ModemBody, ModemRun, ModemItem } from "modem.slint";
-import { TextInputBody, KbCell } from "keyboard.slint";
+import { StatusBar } from "statusbar.slint";
+import { FieldPrompt } from "keyboard.slint";
 import { SwitcherBody, SwitchCard } from "switcher.slint";
 import { CardsBody, CardItem } from "card.slint";
 
-export { FlipperTheme, ListItem, IdleLine, DetailRow, EthLink, EthDetailRow, WifiRow, WifiNetRow, WifiDetailRow, ModemRun, ModemItem, KbCell, SwitchCard, CardItem }
+export { FlipperTheme, ListItem, IdleLine, DetailRow, EthLink, EthDetailRow, WifiRow, WifiNetRow, WifiDetailRow, ModemRun, ModemItem, SwitchCard, CardItem }
 
 // Idle is the root. The menu opens over it and the app list over that. There are no
 // screens for an app to be shown on: an app draws its own, and what flipctl puts up
@@ -209,25 +210,18 @@ export component Root inherits Window {
     in property <string> wifi_qr_title;
     in property <[string]> wifi_qr_lines;
 
-    // The text-input screen: a field and the on-screen keyboard.
+    // The editor sits above the page that owns the field.
+    in property <Screen> kb_over: Screen.idle;
+    property <bool> wifi_typing: root.screen == Screen.text_input && root.kb_over == Screen.wifi;
     in property <string> kb_title;
     in property <string> kb_text;
-    in property <length> kb_field_w;
     in property <length> kb_cursor_dx;
     in property <bool> kb_cursor_on;
-    in property <bool> kb_field_focused;
+    in property <string> kb_hint;
+    in property <string> kb_example;
     in property <string> kb_warning;
-    in property <string> kb_warning2;
-    in property <[KbCell]> kb_cells;
-    in property <length> kb_chrome_x;
-    in property <length> kb_chrome_y;
-    in property <length> kb_chrome_w;
-    in property <length> kb_chrome_h;
-    in property <string> kb_lang_label;
-    in property <string> kb_tab_label;
-    in property <int> kb_tab_focus;
-    in property <int> kb_tab_pressed;
-    in property <[string]> kb_buttons;
+    in property <string> kb_verb;
+    in property <bool> kb_secret;
     in property <int> kb_pressed_slot: -1;
     in property <int> kb_discard: -1;
 
@@ -406,7 +400,7 @@ export component Root inherits Window {
         detail_content_h: root.eth_detail_content_h;
     }
 
-    if root.screen == Screen.wifi: WifiBody {
+    if root.screen == Screen.wifi || root.wifi_typing: WifiBody {
         battery: root.battery;
         charging: root.charging;
         wifi_connected: root.wifi_connected;
@@ -476,38 +470,6 @@ export component Root inherits Window {
         pressed_slot: root.modem_pressed_slot;
     }
 
-    if root.screen == Screen.text_input: TextInputBody {
-        battery: root.battery;
-        charging: root.charging;
-        wifi_connected: root.wifi_connected;
-        wifi_quality: root.wifi_quality;
-        ethernet: root.ethernet;
-        recording: root.recording;
-        modem_available: root.modem_available;
-        access_tech: root.access_tech;
-        modem_quality: root.modem_quality;
-        title: root.kb_title;
-        visible_text: root.kb_text;
-        field_w: root.kb_field_w;
-        cursor_dx: root.kb_cursor_dx;
-        cursor_on: root.kb_cursor_on;
-        field_focused: root.kb_field_focused;
-        warning: root.kb_warning;
-        warning2: root.kb_warning2;
-        cells: root.kb_cells;
-        chrome_x: root.kb_chrome_x;
-        chrome_y: root.kb_chrome_y;
-        chrome_w: root.kb_chrome_w;
-        chrome_h: root.kb_chrome_h;
-        lang_label: root.kb_lang_label;
-        tab_label: root.kb_tab_label;
-        tab_focus: root.kb_tab_focus;
-        tab_pressed: root.kb_tab_pressed;
-        buttons: root.kb_buttons;
-        pressed_slot: root.kb_pressed_slot;
-        discard: root.kb_discard;
-    }
-
     if root.screen == Screen.switcher: SwitcherBody {
         cards: root.switch_cards;
         can_kill: root.switch_can_kill;
@@ -515,7 +477,8 @@ export component Root inherits Window {
         empty_text: root.switch_empty;
     }
 
-    if root.screen == Screen.menu: MenuBody {
+    if root.screen == Screen.menu || (root.screen == Screen.text_input && root.kb_over == Screen.menu): MenuBody {
+        hide_status: root.screen == Screen.text_input;
         battery: root.battery;
         charging: root.charging;
         wifi_connected: root.wifi_connected;
@@ -538,6 +501,33 @@ export component Root inherits Window {
         arrow_pressed: root.arrow_pressed;
         head_card: root.menu_head_card;
         head_info: root.menu_head_info;
+    }
+
+    if root.screen == Screen.text_input && root.kb_over == Screen.idle: StatusBar {
+        x: 0;
+        y: 0;
+        battery: root.battery;
+        charging: root.charging;
+        wifi_connected: root.wifi_connected;
+        wifi_quality: root.wifi_quality;
+        ethernet: root.ethernet;
+        recording: root.recording;
+        modem_available: root.modem_available;
+        access_tech: root.access_tech;
+        modem_quality: root.modem_quality;
+    }
+
+    if root.screen == Screen.text_input: FieldPrompt {
+        title: root.kb_title;
+        hint: root.kb_hint;
+        example: root.kb_example;
+        pressed_slot: root.kb_pressed_slot;
+        value: root.kb_text;
+        warning: root.kb_warning;
+        cursor_dx: root.kb_cursor_dx;
+        cursor_on: root.kb_cursor_on;
+        verb: root.kb_verb;
+        discard: root.kb_discard;
     }
 
     // Over everything, including the soft bar: the dialog owns both keys it shows.

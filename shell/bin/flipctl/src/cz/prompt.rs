@@ -1,0 +1,142 @@
+//! Presentation and validation for all shell-owned, single-line questions.
+use flipper_ui::{
+    font,
+    keyboard::{self, TextInput},
+    theme::metric::{KB_INPUT_MAX_W, KB_INPUT_PAD},
+    ui::{Root, Screen},
+    wifi,
+};
+
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Password { retry: Option<&'static str> },
+    Pin,
+    Text,
+}
+
+impl Kind {
+    pub fn secret(self) -> bool {
+        matches!(self, Self::Password { .. } | Self::Pin)
+    }
+
+    /// The key handler and the Enter keycap must always agree.
+    pub fn warning(self, text: &str) -> &'static str {
+        match self {
+            Self::Pin => super::kvm_pin::warning(text),
+            Self::Password { .. } => wifi::passphrase_warning(text),
+            Self::Text => "",
+        }
+    }
+
+    pub fn apply(self, screen: &Root, input: &TextInput, cursor_on: bool) {
+        let count = input.text.chars().count();
+        let (over, verb, example, hint) = match self {
+            Self::Password { retry } => {
+                let hint = if let Some(message) = retry.filter(|_| !input.changed()) {
+                    message.into()
+                } else if count == 0 {
+                    "Use 8 to 63 characters.".into()
+                } else {
+                    format!("{count} characters. Use 8 to 63.")
+                };
+                (Screen::Wifi, if retry.is_some() { "Retry" } else { "Join" }, "Password", hint)
+            }
+            Self::Pin => {
+                let hint = if count == 0 {
+                    "Use 6 to 12 digits.".into()
+                } else {
+                    format!("{count} digits. Saving turns off automatic PIN changes.")
+                };
+                (Screen::Menu, "Save", "New PIN", hint)
+            }
+            Self::Text => {
+                (Screen::Idle, "Done", "Type here", "Use Left and Right to move the cursor.".into())
+            }
+        };
+        // Fit the mask itself. Cursor positions are character indices and
+        // must reveal neither the widths nor the bytes of the hidden glyphs.
+        let masked;
+        let value = if self.secret() {
+            masked = "*".repeat(count);
+            &masked
+        } else {
+            &input.text
+        };
+        let fitted = keyboard::fit_input(value, input.cursor, KB_INPUT_MAX_W - 2 * KB_INPUT_PAD);
+        screen.set_kb_over(over);
+        screen.set_kb_title(font::fit(&input.title, KB_INPUT_MAX_W).into());
+        screen.set_kb_text(fitted.visible.into());
+        screen.set_kb_cursor_dx(fitted.cursor_dx as f32);
+        screen.set_kb_cursor_on(cursor_on);
+        screen.set_kb_hint(font::fit(&hint, KB_INPUT_MAX_W).into());
+        screen.set_kb_example(example.into());
+        screen.set_kb_warning(self.warning(&input.text).into());
+        screen.set_kb_verb(verb.into());
+        screen.set_kb_secret(self.secret());
+        screen.set_kb_discard(input.discard.map_or(-1, |at| at as i32));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_changes_reset_the_chrome_and_never_send_masked_text_to_slint() {
+        use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+        use slint::ComponentHandle;
+        let window = FlipperSlintPlatform::install();
+        let screen = crate::demo::build();
+        screen.show().unwrap();
+        screen.set_screen(Screen::TextInput);
+        let mut input = TextInput::draft("Password", "abé12345");
+        let password = Kind::Password { retry: None };
+        password.apply(&screen, &input, true);
+        assert_eq!(screen.get_kb_text(), "********");
+        assert_eq!(screen.get_kb_verb(), "Join");
+        assert!(screen.get_kb_warning().is_empty());
+        input.type_backspace();
+        password.apply(&screen, &input, true);
+        assert!(!screen.get_kb_warning().is_empty());
+        let pin = TextInput::draft("Set PIN", "004219");
+        Kind::Pin.apply(&screen, &pin, true);
+        assert_eq!(screen.get_kb_text(), "******");
+        assert_eq!(screen.get_kb_verb(), "Save");
+        assert!(screen.get_kb_warning().is_empty());
+        assert_eq!(pin.text, "004219");
+        Kind::Text.apply(&screen, &input, true);
+        assert_eq!(screen.get_kb_text(), input.text.as_str());
+        assert!(!screen.get_kb_secret());
+        assert_eq!(screen.get_kb_verb(), "Done");
+        // Compare the same invalid state with and without its message. This
+        // catches warning ink that vanishes into a light theme's background.
+        let short = TextInput::draft("Set PIN", "0042");
+        for choice in flipper_ui::theme_choice::ThemeChoice::ALL {
+            flipper_ui::apply_slint_palette!(
+                screen.global::<flipper_ui::ui::FlipperTheme>(),
+                choice.palette()
+            );
+            Kind::Pin.apply(&screen, &short, false);
+            let with_message = render_frame(&window).unwrap();
+            screen.set_kb_warning(" ".into());
+            assert!(render_frame(&window).unwrap() != with_message, "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn only_valid_drafts_can_submit_and_escape_always_cancels() {
+        use flipper_ui::{keyboard::Exit, FlipperKey};
+        for (kind, initial, last) in
+            [(Kind::Password { retry: None }, "a45678b", 'c'), (Kind::Pin, "00421", '9')]
+        {
+            let mut field = TextInput::draft("Input", initial);
+            assert_eq!(field.type_enter(kind.warning(&field.text).is_empty()), None);
+            field.type_char(last);
+            assert_eq!(
+                field.type_enter(kind.warning(&field.text).is_empty()),
+                Some(Exit::Save(format!("{initial}{last}")))
+            );
+            assert_eq!(field.key(FlipperKey::Back, true), Some(Exit::Cancel));
+        }
+    }
+}

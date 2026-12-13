@@ -1,239 +1,143 @@
-// Physical-keyboard text-input screen for M5Stack CardputerZero (320x170).
-//
-// CardputerZero has a built-in 46-key I2C matrix keyboard, so text entry prompts
-// (Wi-Fi passphrases, boot profile renames, and hosted app text prompts) display a
-// clean centred input card with live caret windowing and Esc/Bksp/Enter hints
-// instead of an on-screen virtual keyboard or conflicting 4..8 softkey tabs.
+// Shared single-line prompt for the physical keyboard and Web KVM.
 import { FlipperTheme } from "@theme";
-import { SelectorFrame, SoftBar } from "frame.slint";
-import { StatusBar, PanelStatus } from "statusbar.slint";
+import { SelectorFrame } from "frame.slint";
+import { ModalChrome } from "modal.slint";
 
-// Retained for Slint interface compatibility across callers.
-export struct KbCell {
-    x: length,
-    y: length,
-    w: length,
-    text: string,
-    icon: int,
-    icon_w: length,
-    icon_h: length,
-    selected: bool,
-    pressed: bool,
-    clip_h: length,
-}
+// Pair the physical key with its action. Measure the key and label together
+// so the right-hand pair hugs the same inset as the input.
+component KeyHint inherits Rectangle {
+    in property <string> key;
+    in property <string> action;
+    in property <bool> primary;
+    in property <bool> enabled_key: true;
+    in property <bool> pressed;
 
-export component TextInputBody inherits Rectangle {
-    in property <int> battery: PanelStatus.battery;
-    in property <bool> charging: PanelStatus.charging;
-    in property <bool> wifi_connected: PanelStatus.wifi_connected;
-    in property <int> wifi_quality: PanelStatus.wifi_quality;
-    in property <int> ethernet: PanelStatus.ethernet;
-    in property <bool> recording: PanelStatus.recording;
-    in property <bool> modem_available: PanelStatus.modem_available;
-    in property <string> access_tech: PanelStatus.access_tech;
-    in property <int> modem_quality: PanelStatus.modem_quality;
+    property <length> cap_w: key_text.width - 1px + 2 * FlipperTheme.wifi_tab_pad;
+    property <length> gap: FlipperTheme.wifi_text_pad_l;
+    property <length> text_y: Math.floor((root.height - FlipperTheme.kb_text_ink_h) / 2 / 1px) * 1px;
+    property <color> ink: !root.enabled_key ? FlipperTheme.disabled_fg
+        : root.primary ? FlipperTheme.accent : FlipperTheme.keycap_dim;
+    width: root.cap_w + root.gap + action_text.width - 1px;
+    height: FlipperTheme.kb_keycap_h;
+    background: transparent;
 
-    in property <string> title;
-    // Already windowed and marked by keyboard.rs, so what arrives here is what
-    // fits.
-    in property <string> visible_text;
-    in property <length> field_w;
-    in property <length> cursor_dx;
-    in property <bool> cursor_on;
-    in property <bool> field_focused;
-    // False for a keyboard that types into something else, which has no field.
-    in property <bool> field_shown: true;
-    // Non-empty refuses the commit and shows why.
-    in property <string> warning;
-    // The rest of a warning too long for one line.
-    in property <string> warning2;
-
-    in property <[KbCell]> cells;
-    in property <length> chrome_x;
-    in property <length> chrome_y;
-    in property <length> chrome_w;
-    in property <length> chrome_h;
-    in property <string> lang_label;
-    in property <string> tab_label;
-    // 0 none, 1 the 123 tab, 2 the backspace tab.
-    in property <int> tab_focus;
-    in property <int> tab_pressed;
-    in property <[string]> buttons;
-    in property <int> pressed_slot: -1;
-    // Open with its highlighted row: 0 keeps the text, 1 throws it away.
-    in property <int> discard: -1;
-
-    width: 100%;
-    height: 100%;
-    background: FlipperTheme.white;
-
-    property <length> field_x: Math.round((root.width - root.field_w) / 2 / 1px) * 1px;
-    // A second warning line has no room above the keyboard, so the rest moves up.
-    property <length> title_y:
-        FlipperTheme.kb_title_y - (root.warning2 != "" ? FlipperTheme.kb_warning_lift : 0);
-    property <length> field_y: root.title_y + FlipperTheme.kb_input_gap;
-    property <length> warning_y: root.field_y + FlipperTheme.kb_input_h + FlipperTheme.kb_warning_gap;
-    property <length> container_x:
-        Math.floor((root.width - FlipperTheme.kb_container_w) / 2 / 1px) * 1px;
-    property <length> tab_y:
-        root.height - FlipperTheme.kb_tab_gap_b - FlipperTheme.kb_tab_h;
-    property <length> tab2_x:
-        root.width - FlipperTheme.kb_tab_inset - FlipperTheme.kb_tab_w;
-
-    StatusBar {
+    SelectorFrame {
         x: 0;
         y: 0;
-        battery: root.battery;
-        charging: root.charging;
-        wifi_connected: root.wifi_connected;
-        wifi_quality: root.wifi_quality;
-        ethernet: root.ethernet;
-        recording: root.recording;
-        modem_available: root.modem_available;
-        access_tech: root.access_tech;
-        modem_quality: root.modem_quality;
-    }
-
-    // Physical-keyboard text-input card (shown for all field prompts on CardputerZero:
-    // Wi-Fi passphrases, boot profile renames, and hosted app text prompts).
-    // No on-screen virtual keyboard or conflicting 4..8 softkey tabs are drawn.
-    if root.field_shown: SelectorFrame {
-        x: FlipperTheme.kb_card_x;
-        y: FlipperTheme.kb_card_y;
-        frame_w: FlipperTheme.kb_card_w;
-        frame_h: FlipperTheme.kb_card_h;
-        radius: FlipperTheme.box;
+        frame_w: root.cap_w;
+        frame_h: root.height;
         shadow: false;
         filled: true;
-        fill_color: FlipperTheme.disabled_bg;
-        stroke: true;
-        stroke_color: FlipperTheme.divider;
+        stroke_color: root.ink;
+        fill_color: root.pressed ? root.ink : FlipperTheme.disabled_bg;
     }
+    key_text := Text {
+        x: FlipperTheme.wifi_tab_pad;
+        y: root.text_y;
+        text: root.key;
+        font-family: "HaxrCorp 4090";
+        font-size: 16px;
+        color: root.pressed ? FlipperTheme.white : root.ink;
+    }
+    action_text := Text {
+        x: root.cap_w + root.gap;
+        y: root.text_y;
+        text: root.action;
+        font-family: "HaxrCorp 4090";
+        font-size: 16px;
+        color: root.ink;
+    }
+}
 
-    if root.title != "": Text {
-        x: Math.round((root.width - (self.width - 1px)) / 2 / 1px) * 1px;
-        y: root.title_y;
-        text: root.title;
-        font-size: 16px;
-        color: FlipperTheme.black;
-    }
+// A field inside a form. Keep example text separate from the typed buffer
+// and reserve one line for guidance or validation so the frame stays put.
+export component FieldPrompt inherits Rectangle {
+    in property <int> discard: -1;
+    in property <string> verb;
 
-    // The field, sized to its text by the caller and centred inside the card.
-    if root.field_shown: SelectorFrame {
-        x: root.field_x;
-        y: root.field_y;
-        frame_w: root.field_w;
-        frame_h: FlipperTheme.kb_input_h;
-        radius: FlipperTheme.menu;
-        shadow: false;
-        filled: true;
-        fill_color: FlipperTheme.white;
-        stroke: true;
-        stroke_color: FlipperTheme.divider;
-    }
-    if root.field_shown && root.field_focused: SelectorFrame {
-        x: root.field_x - 1px;
-        y: root.field_y - 1px;
-        frame_w: root.field_w + 2px;
-        frame_h: FlipperTheme.kb_input_h + 2px;
-        radius: FlipperTheme.box;
-        shadow: false;
-        filled: false;
-        stroke: true;
-    }
-    if root.field_shown && root.field_focused: SelectorFrame {
-        x: root.field_x;
-        y: root.field_y;
-        frame_w: root.field_w;
-        frame_h: FlipperTheme.kb_input_h;
-        radius: FlipperTheme.menu;
-        shadow: false;
-        filled: false;
-        stroke: true;
-    }
+    in property <string> title;
+    in property <string> hint;
+    in property <string> example;
+    in property <string> value;
+    in property <string> warning;
+    in property <length> cursor_dx;
+    in property <bool> cursor_on;
+    in property <int> pressed_slot: -1;
+    width: 100%;
+    height: 100%;
 
-    if root.field_shown: Text {
-        x: root.field_x + FlipperTheme.kb_input_pad;
-        y: root.field_y
-            + Math.floor((FlipperTheme.kb_input_h - FlipperTheme.kb_text_ink_h) / 2 / 1px) * 1px;
-        text: root.visible_text;
-        font-size: 16px;
-        color: FlipperTheme.black;
-    }
-    if root.field_shown && root.cursor_on: Rectangle {
-        x: root.field_x + FlipperTheme.kb_input_pad + root.cursor_dx;
-        y: root.field_y
-            + Math.floor((FlipperTheme.kb_input_h - FlipperTheme.kb_text_ink_h) / 2 / 1px) * 1px;
-        width: 1px;
-        height: FlipperTheme.kb_text_ink_h;
-        background: FlipperTheme.black;
-    }
+    property <length> pad: FlipperTheme.kb_input_pad;
+    property <length> input_w: FlipperTheme.kb_input_max_w;
+    property <length> body_w: root.input_w + 2 * root.pad;
+    property <length> body_h: root.keys_y + FlipperTheme.kb_keycap_h + root.pad + 1px;
+    property <length> left: root.pad - 1px;
+    property <length> text_y: root.left + Math.floor((FlipperTheme.kb_input_h - FlipperTheme.kb_text_ink_h) / 2 / 1px) * 1px;
+    property <length> hint_y: root.left + FlipperTheme.kb_input_h + FlipperTheme.wifi_tab_pad;
+    property <length> rule_y: root.hint_y + FlipperTheme.kb_text_ink_h + FlipperTheme.wifi_tab_pad;
+    property <length> keys_y: root.rule_y + 1px + root.pad;
+    property <bool> invalid: root.warning != "" && root.value != "";
 
-    if root.warning != "": Text {
-        x: Math.round((root.width - (self.width - 1px)) / 2 / 1px) * 1px;
-        y: root.warning_y;
-        text: root.warning;
-        font-size: 16px;
-        color: FlipperTheme.black;
-    }
-    if root.warning2 != "": Text {
-        x: Math.round((root.width - (self.width - 1px)) / 2 / 1px) * 1px;
-        y: root.warning_y + FlipperTheme.kb_warning_line_h;
-        text: root.warning2;
-        font-size: 16px;
-        color: FlipperTheme.black;
-    }
-
-    if root.field_shown && root.warning2 == "": Text {
-        x: Math.round((root.width - (self.width - 1px)) / 2 / 1px) * 1px;
-        y: FlipperTheme.kb_hint_y;
-        text: "Type on keyboard  |  Sym: symbols";
-        font-size: 16px;
-        color: FlipperTheme.keycap_dim;
-    }
-
-    // Bottom physical-key legend (replaces softkey bar so keys 4 and 8 stay free for digits).
-    if root.field_shown: Text {
-        x: FlipperTheme.margin_h + 2px;
-        y: FlipperTheme.kb_legend_y;
-        text: "Esc: Cancel";
-        font-size: 16px;
-        color: FlipperTheme.status_dim;
-    }
-    if root.field_shown: Text {
-        x: Math.floor((root.width - (self.width - 1px)) / 2 / 1px) * 1px;
-        y: FlipperTheme.kb_legend_y;
-        text: "Bksp: Del";
-        font-size: 16px;
-        color: FlipperTheme.status_dim;
-    }
-    if root.field_shown: Text {
-        x: Math.floor((root.width - FlipperTheme.margin_h - 2px - self.width) / 1px) * 1px;
-        y: FlipperTheme.kb_legend_y;
-        text: "Enter: Confirm";
-        font-size: 16px;
-        color: root.warning == "" ? FlipperTheme.accent : FlipperTheme.disabled_fg;
-    }
-
-    // Legacy keys-only fallback (unused on CardputerZero; kept only if field_shown is false).
-    if !root.field_shown: Rectangle {
-        x: root.container_x;
-        y: FlipperTheme.kb_container_y;
-        width: FlipperTheme.kb_container_w;
-        height: FlipperTheme.kb_container_h;
-        background: FlipperTheme.white;
-    }
-    if !root.field_shown: Rectangle {
-        x: root.chrome_x;
-        y: root.chrome_y;
-        width: root.chrome_w;
-        height: root.chrome_h;
-        background: FlipperTheme.white;
-    }
-    if !root.field_shown: SoftBar {
-        buttons: root.buttons;
-        pressed_slot: root.pressed_slot;
-        disabled_slot: root.warning != "" ? 4 : -1;
+    ModalChrome {
+        tab: root.title;
+        frame_x: Math.floor((root.width - root.body_w) / 2 / 1px) * 1px;
+        frame_y: Math.floor((root.height - root.body_h + FlipperTheme.wifi_tab_h) / 2 / 1px) * 1px;
+        frame_w: root.body_w;
+        frame_h: root.body_h;
+        SelectorFrame {
+            x: root.left;
+            y: root.left;
+            frame_w: root.input_w;
+            frame_h: FlipperTheme.kb_input_h;
+            filled: true;
+            fill_color: FlipperTheme.disabled_bg;
+            stroke_color: FlipperTheme.accent;
+            shadow: false;
+        }
+        Text {
+            x: root.left + root.pad + (root.value == "" ? 2px : 0px);
+            y: root.text_y;
+            text: root.value == "" ? root.example : root.value;
+            font-size: 16px;
+            color: root.value == "" ? FlipperTheme.disabled_fg : FlipperTheme.black;
+        }
+        if root.cursor_on: Rectangle {
+            x: root.left + root.pad + root.cursor_dx;
+            y: root.text_y;
+            width: 1px;
+            height: FlipperTheme.kb_text_ink_h;
+            background: FlipperTheme.accent;
+        }
+        Text {
+            x: root.left;
+            y: root.hint_y;
+            text: root.invalid ? root.warning : root.hint;
+            font-size: 16px;
+            font-family: "HaxrCorp 4090";
+            color: root.invalid ? FlipperTheme.input_error : FlipperTheme.status_dim;
+        }
+        Rectangle {
+            x: root.left;
+            y: root.rule_y;
+            width: root.input_w;
+            height: 1px;
+            background: FlipperTheme.divider;
+        }
+        KeyHint {
+            x: root.left;
+            y: root.keys_y;
+            key: "Esc";
+            action: "Cancel";
+            pressed: root.pressed_slot == 0;
+        }
+        KeyHint {
+            x: root.left + root.input_w - self.width;
+            y: root.keys_y;
+            key: "Enter";
+            action: root.verb;
+            primary: true;
+            enabled_key: root.warning == "";
+            pressed: self.enabled_key && root.pressed_slot == 4;
+        }
     }
 
     // Leaving with unsaved text asks first, over a wash of everything else.

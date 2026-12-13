@@ -2090,10 +2090,10 @@ mod detail {
 mod wifi {
     pub use flipper_ui::wifi::{
         connect_qr, detail_layout, detail_rows, ensure_visible, fit_password, format_wifi_qr,
-        keep_row_visible, next_selectable, one_line, page_rows, passphrase_warning, qr_layout,
-        reason, saved_content_h, saved_layout, saved_match, saved_names, saved_rows, selectable,
-        visible_layout, visible_rows, whole, Act, DetailAct, DetailView, Layout, SAVED_TAB,
-        SCAN_QR_TAB, SHARE_QR_TAB, VISIBLE_TAB,
+        keep_row_visible, next_selectable, one_line, page_rows, qr_layout, saved_content_h,
+        saved_layout, saved_match, saved_names, saved_rows, selectable, visible_layout,
+        visible_rows, Act, DetailAct, DetailView, Layout, SAVED_TAB, SCAN_QR_TAB, SHARE_QR_TAB,
+        VISIBLE_TAB,
     };
     use flipper_ui::wifi::{DetailRow, Details, NetRow, Row, Saved};
 
@@ -2960,69 +2960,10 @@ fn card_of(
     }
 }
 
-/// The width a keyboard warning wraps at.
-#[cfg(feature = "slint")]
-const KB_WARNING_W: i32 = flipper_ui::PANEL_W as i32 - 2 * flipper_ui::theme::metric::MARGIN_H;
-
-/// The width of a dialog's text, and how many of its lines fit the frame.
+/// The width of a dialog's text.
 #[cfg(feature = "slint")]
 const DIALOG_TEXT_W: i32 =
     flipper_ui::theme::metric::MODAL_W - 2 * flipper_ui::theme::metric::PAD_LEFT;
-#[cfg(feature = "slint")]
-const DIALOG_MAX_LINES: usize =
-    (flipper_ui::theme::metric::MODAL_H / flipper_ui::theme::metric::MODAL_LINE_H) as usize;
-
-/// Hand the placed keyboard and the field to Slint.
-#[cfg(feature = "slint")]
-fn apply_text_input(
-    screen: &flipper_ui::ui::Root,
-    input: &flipper_ui::keyboard::TextInput,
-    warning: &str,
-    cursor_on: bool,
-) {
-    use flipper_ui::keyboard::{self, Focus};
-    use flipper_ui::theme::metric::KB_INPUT_PAD;
-    let field_w = keyboard::field_w(i32::from(flipper_ui::font::TITLE.text_width(&input.text)));
-    let fitted = keyboard::fit_input(&input.text, input.cursor, field_w - 2 * KB_INPUT_PAD);
-    let cells: Vec<flipper_ui::ui::KbCell> = input
-        .placed()
-        .into_iter()
-        .map(|c| flipper_ui::ui::KbCell {
-            x: c.x as f32,
-            y: c.y as f32,
-            w: c.w as f32,
-            text: c.text.as_str().into(),
-            icon: c.icon,
-            icon_w: c.icon_w as f32,
-            icon_h: c.icon_h as f32,
-            selected: c.selected,
-            pressed: c.pressed,
-            clip_h: c.clip_h as f32,
-        })
-        .collect();
-    let (cx, cy, cw, ch) = input.chrome();
-
-    screen.set_kb_title(input.title.as_str().into());
-    screen.set_kb_text(fitted.visible.as_str().into());
-    screen.set_kb_field_w(field_w as f32);
-    screen.set_kb_cursor_dx(fitted.cursor_dx as f32);
-    screen.set_kb_cursor_on(cursor_on);
-    screen.set_kb_field_focused(input.focus == Focus::Field);
-    let mut warning = flipper_ui::font::wrap(warning, KB_WARNING_W, 2).into_iter();
-    screen.set_kb_warning(warning.next().unwrap_or_default().into());
-    screen.set_kb_warning2(warning.next().unwrap_or_default().into());
-    screen.set_kb_cells(slint::ModelRc::new(slint::VecModel::from(cells)));
-    screen.set_kb_chrome_x(cx as f32);
-    screen.set_kb_chrome_y(cy as f32);
-    screen.set_kb_chrome_w(cw as f32);
-    screen.set_kb_chrome_h(ch as f32);
-    screen.set_kb_lang_label(input.layout.label().into());
-    screen.set_kb_tab_label(input.layout.tab_label().into());
-    screen.set_kb_tab_focus(input.tab_focus());
-    screen.set_kb_tab_pressed(input.tab_pressed());
-    screen.set_kb_buttons(demo::labels(&["", "", "", "", ""]));
-    screen.set_kb_discard(input.discard.map_or(-1, |at| at as i32));
-}
 
 /// The package names, wrapped to lines that fit the dialog.
 ///
@@ -3779,7 +3720,7 @@ fn png(
             "network" => &demo::NETWORK,
             "browser" => &demo::BROWSER,
             "editors" => &demo::EDITORS,
-            "kvm-pin" => &demo::KVM_PIN,
+            "kvm-pin" | "kvm-pin-edit" => &demo::KVM_PIN,
             "packages" => &demo::PACKAGES,
             "settings" => &demo::SETTINGS,
             "idle" => {
@@ -3966,30 +3907,27 @@ fn png(
             }
         }
     }
-    // The passphrase keyboard as a failed join brings it back, with nmcli's reason.
-    // `passphrase-long` is one too long for it, read first in a dialog over it, and
-    // `passphrase-new` the keyboard as it opens, before anything is typed.
-    if let Some(name) = which.as_deref().filter(|n| n.starts_with("passphrase")) {
-        let input = flipper_ui::keyboard::TextInput::new("Password for cybercats", "");
-        let stderr = if name == "passphrase-long" {
-            "Warning: password for '802-11-wireless-security.psk' not given in 'passwd-file' \
-             and nmcli cannot ask without '--ask' option.\n\
-             Error: Connection activation failed: Secrets were required, but not provided.\n"
-        } else {
-            "Error: 802-11-wireless-security.key-mgmt: property is missing.\n"
+    // Sample states use the same validation, masking and fitting as the panel.
+    if let Some(name) =
+        which.as_deref().filter(|n| n.starts_with("passphrase") || *n == "kvm-pin-edit")
+    {
+        use cz::prompt::Kind;
+        let (kind, title, value) = match name {
+            "kvm-pin-edit" => (Kind::Pin, cz::kvm_pin::TITLE, "004219".to_string()),
+            "passphrase-new" => {
+                (Kind::Password { retry: None }, "Password for Studio", String::new())
+            }
+            "passphrase-long" => {
+                (Kind::Password { retry: None }, "Password for Studio", "x".repeat(63))
+            }
+            _ => (
+                Kind::Password { retry: Some("Wrong password. Check it and try again.") },
+                "Password for Studio",
+                String::new(),
+            ),
         };
-        let warning = match name {
-            "passphrase-new" => wifi::passphrase_warning("").to_string(),
-            _ => wifi::reason(stderr),
-        };
-        apply_text_input(&screen, &input, &warning, true);
-        if name == "passphrase-long" {
-            let lines =
-                flipper_ui::font::wrap(&wifi::whole(stderr), DIALOG_TEXT_W, DIALOG_MAX_LINES);
-            let lines: Vec<slint::SharedString> = lines.iter().map(|l| l.as_str().into()).collect();
-            screen.set_modal_lines(slint::ModelRc::new(slint::VecModel::from(lines)));
-            screen.set_modal_left("Back".into());
-        }
+        let input = flipper_ui::keyboard::TextInput::draft(title, &value);
+        kind.apply(&screen, &input, true);
         screen.set_screen(Screen::TextInput);
     }
     if modal {
@@ -4456,7 +4394,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     enum KbFor {
         Passphrase {
             ssid: String,
-            error: String,
+            retry: Option<&'static str>,
         },
         #[cfg(feature = "wayland")]
         App {
@@ -4467,7 +4405,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         /// `Web KVM PIN -> PIN`: a PIN of your own.
         KvmPin,
     }
-    let mut kb_for = KbFor::Passphrase { ssid: String::new(), error: String::new() };
+    impl KbFor {
+        fn kind(&self) -> cz::prompt::Kind {
+            use cz::prompt::Kind;
+            match self {
+                Self::Passphrase { retry, .. } => Kind::Password { retry: *retry },
+                Self::KvmPin => Kind::Pin,
+                #[cfg(feature = "wayland")]
+                Self::App { .. } => Kind::Text,
+            }
+        }
+    }
+    let mut kb_for = KbFor::Passphrase { ssid: String::new(), retry: None };
     let mut kb_dirty = false;
     let mut kb_cursor_shown = false;
     // When the card in front was last photographed. Cards are refreshed as the
@@ -4559,19 +4508,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             );
             screen.set_screen(Screen::Menu);
         }};
-    }
-
-    // The line under the text field, for whatever the keyboard is collecting.
-    macro_rules! kb_warning {
-        ($input:expr) => {
-            match &kb_for {
-                KbFor::Passphrase { error, .. } if !error.is_empty() => error.clone(),
-                KbFor::Passphrase { .. } => wifi::passphrase_warning(&$input.text).into(),
-                KbFor::KvmPin => cz::kvm_pin::warning(&$input.text).into(),
-                #[cfg(feature = "wayland")]
-                KbFor::App { .. } => String::new(),
-            }
-        };
     }
 
     // The Ethernet page's selected card, and its open dump.
@@ -4682,6 +4618,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
     let flash = Duration::from_millis(timing::PRESS_FLASH_MS as u64);
     let mut press = Flash::default();
+
+    // Physical and remote input share the same short keycap feedback. Keep the
+    // prompt on screen for the flash, then return to the selected form field.
+    let field_flash = Duration::from_millis(timing::KB_KEY_FLASH_MS as u64);
+    let finish_input = |press: &mut Flash, exit: flipper_ui::keyboard::Exit| {
+        let save = matches!(exit, flipper_ui::keyboard::Exit::Save(_));
+        let (key, slot) = if save { (FlipperKey::Ok, 4) } else { (FlipperKey::Back, 0) };
+        press.soft(key, slot, Instant::now() + field_flash);
+    };
+
     // Which soft slot is showing its pressed state, and what to do when the flash
     // ends. The prototype flashes first and acts after: `btn.press()`, then a 30ms
     // timer calls `release()` and the handler. Acting immediately would switch the
@@ -5047,7 +4993,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         ($typed:expr) => {
             if let KbFor::App { name, asked, over } = std::mem::replace(
                 &mut kb_for,
-                KbFor::Passphrase { ssid: String::new(), error: String::new() },
+                KbFor::Passphrase { ssid: String::new(), retry: None },
             ) {
                 let typed: Option<String> = $typed;
                 eprintln!(
@@ -6825,65 +6771,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 &mut pending_remote_raw,
             );
             for tev in typed_batch {
-                let Some(kb_in) = kb.as_mut() else { break };
-                let before_text = kb_in.text.clone();
-                let saveable = match &kb_for {
-                    KbFor::Passphrase { .. } => wifi::passphrase_warning(&kb_in.text).is_empty(),
-                    KbFor::KvmPin => cz::kvm_pin::warning(&kb_in.text).is_empty(),
-                    #[cfg(feature = "wayland")]
-                    KbFor::App { .. } => true,
-                };
-                let exit = cz::direct_kbd::apply_typed_to_text_input(kb_in, tev, saveable);
-                if kb_in.text != before_text {
-                    if let KbFor::Passphrase { error, .. } = &mut kb_for {
-                        if !error.is_empty() {
-                            error.clear();
-                        }
-                    }
+                if press.showing() {
+                    break;
                 }
+                let Some(input) = kb.as_mut() else { break };
+                let valid = kb_for.kind().warning(&input.text).is_empty();
                 kb_dirty = true;
-                match exit {
-                    None => {}
-                    Some(done) => {
-                        let res = match done {
-                            flipper_ui::keyboard::Exit::Save(t) => Some(t),
-                            flipper_ui::keyboard::Exit::Cancel => None,
-                        };
-                        match &kb_for {
-                            KbFor::Passphrase { ssid, .. } => {
-                                if let Some(password) = res {
-                                    let ssid = ssid.clone();
-                                    let joining = ssid.clone();
-                                    wifi_op = Some((
-                                        wifi::Op::JoinKeyed(ssid),
-                                        wifi::spawn_op(move || {
-                                            flipper_ui::wifi::connect(&joining, &password)
-                                        }),
-                                    ));
-                                }
-                                kb = None;
-                                press.cancel();
-                                wifi_dirty = true;
-                                screen.set_screen(Screen::Wifi);
-                            }
-                            #[cfg(feature = "wayland")]
-                            KbFor::App { .. } => {
-                                app_kb_done!(res);
-                            }
-                            KbFor::KvmPin => {
-                                if res.is_some_and(|pin| cz::kvm_pin::save(&pin)) {
-                                    #[cfg(feature = "remote")]
-                                    {
-                                        cz.kvm_sync_now = true;
-                                    }
-                                }
-                                kb = None;
-                                press.cancel();
-                                menu_again!();
-                            }
-                        }
-                        break;
-                    }
+                if let Some(exit) = cz::direct_kbd::apply_typed_to_text_input(input, tev, valid) {
+                    finish_input(&mut press, exit);
+                    break;
                 }
             }
             if had_phys_typed {
@@ -6962,16 +6858,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                     continue;
                 }
-                match event.key {
-                    FlipperKey::Escape => press.only(0, Instant::now() + flash),
-                    FlipperKey::Run => press.only(4, Instant::now() + flash),
-                    _ => {}
+                if let Some(exit) = input.key(event.key, true) {
+                    finish_input(&mut press, exit);
                 }
-                match input.key(event.key, true) {
-                    Some(flipper_ui::keyboard::Exit::Save(text)) => app_kb_done!(Some(text)),
-                    Some(flipper_ui::keyboard::Exit::Cancel) => app_kb_done!(None),
-                    None => kb_dirty = true,
-                }
+                kb_dirty = true;
                 continue;
             }
 
@@ -7944,65 +7834,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
             if screen.get_screen() == Screen::TextInput {
                 if let Some(input) = kb.as_mut() {
-                    // The two labelled keys invert their own button. The action is
-                    // not deferred: this screen answers every key itself, so there
-                    // is nothing for the flash to hand back.
-                    match event.key {
-                        FlipperKey::Escape => press.only(0, Instant::now() + flash),
-                        FlipperKey::Run => press.only(4, Instant::now() + flash),
-                        _ => {}
+                    let valid = kb_for.kind().warning(&input.text).is_empty();
+                    if let Some(exit) = input.key(event.key, valid) {
+                        finish_input(&mut press, exit);
                     }
-                    let saveable = match &kb_for {
-                        KbFor::Passphrase { .. } => {
-                            wifi::passphrase_warning(&input.text).is_empty()
-                        }
-                        KbFor::KvmPin => cz::kvm_pin::warning(&input.text).is_empty(),
-                        #[cfg(feature = "wayland")]
-                        KbFor::App { .. } => true,
-                    };
-                    let typed = match input.key(event.key, saveable) {
-                        Some(flipper_ui::keyboard::Exit::Save(text)) => Some(Some(text)),
-                        Some(flipper_ui::keyboard::Exit::Cancel) => Some(None),
-                        None => None,
-                    };
-                    if let KbFor::Passphrase { error, .. } = &mut kb_for {
-                        if !error.is_empty() {
-                            error.clear();
-                            kb_dirty = true;
-                        }
-                    }
-                    match (typed, &kb_for) {
-                        (None, _) => kb_dirty = true,
-                        (Some(text), KbFor::Passphrase { ssid, .. }) => {
-                            if let Some(password) = text {
-                                let ssid = ssid.clone();
-                                let joining = ssid.clone();
-                                wifi_op = Some((
-                                    wifi::Op::JoinKeyed(ssid),
-                                    wifi::spawn_op(move || {
-                                        flipper_ui::wifi::connect(&joining, &password)
-                                    }),
-                                ));
-                            }
-                            kb = None;
-                            press.cancel();
-                            wifi_dirty = true;
-                            screen.set_screen(Screen::Wifi);
-                        }
-                        #[cfg(feature = "wayland")]
-                        (Some(_), KbFor::App { .. }) => {}
-                        (Some(text), KbFor::KvmPin) => {
-                            if text.is_some_and(|pin| cz::kvm_pin::save(&pin)) {
-                                #[cfg(feature = "remote")]
-                                {
-                                    cz.kvm_sync_now = true;
-                                }
-                            }
-                            kb = None;
-                            press.cancel();
-                            menu_again!();
-                        }
-                    }
+                    kb_dirty = true;
                 }
                 continue;
             }
@@ -8593,6 +8429,44 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                         }
                     }
+                } else if screen.get_screen() == Screen::TextInput {
+                    let value =
+                        kb.take().and_then(|input| (key == FlipperKey::Ok).then_some(input.text));
+                    match &kb_for {
+                        KbFor::Passphrase { ssid, .. } => {
+                            if let Some(password) = value {
+                                let joining = ssid.clone();
+                                wifi_op = Some((
+                                    wifi::Op::JoinKeyed(ssid.clone()),
+                                    wifi::spawn_op(move || {
+                                        flipper_ui::wifi::connect(&joining, &password)
+                                    }),
+                                ));
+                            }
+                            wifi_dirty = true;
+                            screen.set_screen(Screen::Wifi);
+                        }
+                        KbFor::KvmPin => {
+                            if let Some(pin) = value {
+                                if cz::kvm_pin::save(&pin) {
+                                    #[cfg(feature = "remote")]
+                                    {
+                                        cz.kvm_sync_now = true;
+                                    }
+                                } else {
+                                    dialog = Some(Dialog {
+                                        lines: vec!["Could not save the PIN.".into()],
+                                        left: "Back",
+                                        right: "",
+                                        act: DialogAct::None,
+                                    });
+                                }
+                            }
+                            menu_again!();
+                        }
+                        #[cfg(feature = "wayland")]
+                        KbFor::App { .. } => app_kb_done!(value),
+                    }
                 // A modal's row has shown its press; now do what it says. Every one
                 // of these hands the work to a thread: nmcli takes ten to
                 // twenty-five seconds over a join on a slow AP.
@@ -8634,11 +8508,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                         }),
                                     ));
                                 } else {
-                                    kb = Some(flipper_ui::keyboard::TextInput::new(
+                                    kb = Some(flipper_ui::keyboard::TextInput::draft(
                                         &format!("Password for {ssid}"),
                                         "",
                                     ));
-                                    kb_for = KbFor::Passphrase { ssid, error: String::new() };
+                                    kb_for = KbFor::Passphrase { ssid, retry: None };
                                     kb_dirty = true;
                                     screen.set_screen(Screen::TextInput);
                                 }
@@ -9365,7 +9239,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             eprintln!("screen         wi-fi");
                         }
                         demo::Act::KvmPinSet => {
-                            kb = Some(flipper_ui::keyboard::TextInput::new(cz::kvm_pin::TITLE, ""));
+                            kb = Some(flipper_ui::keyboard::TextInput::draft(cz::kvm_pin::TITLE, ""));
                             kb_for = KbFor::KvmPin;
                             kb_dirty = true;
                             screen.set_screen(Screen::TextInput);
@@ -9771,21 +9645,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             kb_dirty = true;
         }
 
-        if screen.get_screen() == Screen::TextInput {
-            if let Some(input) = kb.as_mut() {
-                let cursor_on = input.cursor_visible();
-                if input.animating() || cursor_on != kb_cursor_shown {
-                    kb_dirty = true;
-                }
-                if kb_dirty {
-                    kb_dirty = false;
-                    kb_cursor_shown = cursor_on;
-                    let warning = kb_warning!(input);
-                    apply_text_input(&screen, input, &warning, cursor_on);
-                }
-            }
-        }
-
         // Advance the dependency flow. Each stage hands over on its own channel,
         // so nothing here waits on a subprocess.
 
@@ -10069,35 +9928,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     Ok(Err(e)) => {
                         eprintln!("wifi           {e}");
                         match &op {
-                            // The saved passphrase is not the right one any more,
-                            // or the one just typed was wrong. Either way the
-                            // keyboard comes back with nmcli's own reason on it.
                             wifi::Op::JoinSaved(ssid) | wifi::Op::JoinKeyed(ssid) => {
-                                kb = Some(flipper_ui::keyboard::TextInput::new(
+                                kb = Some(flipper_ui::keyboard::TextInput::draft(
                                     &format!("Password for {ssid}"),
                                     "",
                                 ));
                                 kb_for = KbFor::Passphrase {
                                     ssid: ssid.clone(),
-                                    error: wifi::reason(&e),
+                                    retry: Some(flipper_ui::wifi::retry_hint(&e)),
                                 };
-                                // More than the keyboard's two lines can hold is
-                                // read in full first, over it.
-                                let whole = wifi::whole(&e);
-                                if flipper_ui::font::wrap(&whole, KB_WARNING_W, usize::MAX).len()
-                                    > 2
-                                {
-                                    dialog = Some(Dialog {
-                                        lines: flipper_ui::font::wrap(
-                                            &whole,
-                                            DIALOG_TEXT_W,
-                                            DIALOG_MAX_LINES,
-                                        ),
-                                        left: "Back",
-                                        right: "",
-                                        act: DialogAct::None,
-                                    });
-                                }
                                 kb_dirty = true;
                                 screen.set_screen(Screen::TextInput);
                             }
@@ -10373,6 +10212,21 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         screen.set_idle_pressed_slot(press.soft_slot());
         screen.set_menu_pressed_slot(press.soft_slot());
         screen.set_app_pressed_slot(press.soft_slot());
+        let typing = screen.get_screen() == Screen::TextInput;
+        if typing {
+            if let Some(input) = kb.as_mut() {
+                let cursor_on = input.cursor_visible();
+                if kb_dirty || cursor_on != kb_cursor_shown {
+                    kb_dirty = false;
+                    kb_cursor_shown = cursor_on;
+                    kb_for.kind().apply(&screen, input, cursor_on);
+                }
+            }
+        } else if screen.get_kb_secret() {
+            screen.set_kb_text("".into());
+            screen.set_kb_secret(false);
+            kb_dirty = true;
+        }
         screen.set_kb_pressed_slot(press.soft_slot());
         // The strip's phase restarts whenever the selection moves. MenuLine.js
         // measures elapsed time from `_selectedAt`, not from a global clock, so the

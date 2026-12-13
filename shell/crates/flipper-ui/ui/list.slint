@@ -389,6 +389,8 @@ component HeadLine inherits Rectangle {
 }
 
 export component MenuBody inherits Rectangle {
+    // Keep the current PIN out of the backdrop while editing its replacement.
+    in property <bool> hide_status;
     width: 100%;
     height: 100%;
     background: FlipperTheme.white;
@@ -531,7 +533,7 @@ export component MenuBody inherits Rectangle {
             width: parent.width;
             label: item.label;
             tag: item.tag;
-            status: item.status;
+            status: root.hide_status ? "" : item.status;
             icon: item.icon;
             picture: item.picture;
             frames: item.frames;

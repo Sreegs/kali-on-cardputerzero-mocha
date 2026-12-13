@@ -15,10 +15,8 @@ pub enum Bar {
     Modem,
 }
 
-/// The bar a screen draws: `None` for a screen with no soft bar of its own
-/// (Ethernet, Wi-Fi and the switcher), one that labels its keys another way (the
-/// keyboard, whose tabs sit over View and Edit), or a detail screen the Wi-Fi QR code
-/// covers, bar and all, whose closing key is the page's to know.
+/// Text prompts display their own key hints. The Wi-Fi QR overlay also
+/// covers the soft bar and handles its own closing key.
 pub fn bar_for(screen: Screen, qr_shown: bool) -> Option<Bar> {
     match screen {
         Screen::Idle => Some(Bar::Idle),

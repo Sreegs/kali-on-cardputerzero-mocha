@@ -773,6 +773,22 @@ pub fn reason(stderr: &str) -> String {
     lines.find(|l| l.starts_with("Error:")).unwrap_or(first).to_string()
 }
 
+/// A short, actionable reason for a failed join. Keep raw command output
+/// out of the password prompt, including any echoed network credentials.
+pub fn retry_hint(error: &str) -> &'static str {
+    if join_error(error) == WRONG_PASSWORD {
+        "Wrong password. Check it and try again."
+    } else if error.contains("No network with SSID") || error.contains("SSID not found") {
+        "Network not found. Check that it's in range."
+    } else if error.contains("IP configuration") || error.contains("IP address") {
+        "Could not get an IP address."
+    } else if error.contains("Timeout") || error.contains("timed out") {
+        "Connection timed out. Try again."
+    } else {
+        "Could not connect. Try again."
+    }
+}
+
 /// Why a passphrase cannot be sent yet, or nothing. WPA takes 8 to 63 characters,
 /// and an empty one has nmcli wait two minutes on a secret agent before failing.
 pub fn passphrase_warning(text: &str) -> &'static str {
@@ -1276,6 +1292,18 @@ mod tests {
         assert_eq!(join_error(secrets), "Wrong password");
         let gone = "Error: No network with SSID 'x' found.";
         assert_eq!(join_error(gone), gone);
+        assert_eq!(retry_hint(gone), "Network not found. Check that it's in range.");
+        assert_eq!(retry_hint(join_error(agent).as_str()), retry_hint(secrets));
+        assert!(retry_hint(secrets).starts_with("Wrong password"));
+        assert_eq!(
+            retry_hint("Error: Timeout 30 sec expired."),
+            "Connection timed out. Try again."
+        );
+        assert_eq!(
+            retry_hint("Error: IP configuration could not be reserved."),
+            "Could not get an IP address."
+        );
+        assert_eq!(retry_hint("Error: failed with secret"), "Could not connect. Try again.");
     }
 
     /// A profile's settings as nmcli reports them for a live connection.

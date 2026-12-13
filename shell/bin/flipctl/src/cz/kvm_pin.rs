@@ -4,7 +4,7 @@
 use flipper_ui::leds::cz;
 
 /// The title of the text field that collects a PIN.
-pub const TITLE: &str = "Web KVM PIN (6-12 digits)";
+pub const TITLE: &str = "Set PIN";
 
 /// The line under the text field: empty when the PIN can be saved.
 pub fn warning(text: &str) -> &'static str {

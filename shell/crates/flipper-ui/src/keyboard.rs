@@ -1,11 +1,6 @@
-//! The on-screen keyboard and the text-input screen around it.
-//!
-//! Ported from `ui.js` (`UI.Keyboard`), `canvas.js` (`drawKeyboard`) and
-//! `keyboard_test.js` (`TextInputScreen`). Geometry and navigation live here
-//! rather than in Slint for two reasons: the cell grid is ragged, so every cell
-//! position is a running sum no declarative layout expresses, and column
-//! alignment on Up/Down is decided by pixel centres, which needs the same sums.
-//! Slint is handed a flat list of placed cells.
+//! Editing and cursor fitting for the shell's field prompts. The grid and
+//! layout helpers also let flipctl navigate a hosted Flipper app's own
+//! on-screen keyboard using the CardputerZero keyboard.
 
 use crate::key::FlipperKey;
 use crate::theme::metric;
@@ -432,6 +427,7 @@ pub struct TextInput {
     /// Where the cursor sits, in characters.
     pub cursor: usize,
     initial: String,
+    confirm_discard: bool,
     pub layout: Layout,
     grid: Grid,
     pub row: usize,
@@ -525,6 +521,11 @@ fn steps(delta: i32, per: i32) -> i32 {
 }
 
 impl TextInput {
+    /// A field in a larger draft. Esc cancels just this edit in one step.
+    pub fn draft(title: &str, text: &str) -> Self {
+        Self { confirm_discard: false, ..Self::new(title, text) }
+    }
+
     pub fn new(title: &str, text: &str) -> Self {
         let grid = Grid::new(Layout::Abc);
         let row = usize::from(grid.has_peek());
@@ -533,6 +534,7 @@ impl TextInput {
             text: text.to_string(),
             cursor: text.chars().count(),
             initial: text.to_string(),
+            confirm_discard: true,
             layout: Layout::Abc,
             grid,
             row,
@@ -849,7 +851,10 @@ impl TextInput {
 
         // Leaving with unsaved text asks first. Leaving an unchanged field cannot
         // lose anything, so it just leaves.
-        if matches!(key, FlipperKey::Escape | FlipperKey::Back) && self.changed() {
+        if matches!(key, FlipperKey::Escape | FlipperKey::Back)
+            && self.confirm_discard
+            && self.changed()
+        {
             self.discard = Some(0);
             return None;
         }
@@ -1307,11 +1312,8 @@ pub fn fit_input(text: &str, cursor: usize, inner_w: i32) -> Fitted {
     out(a, b, true, true)
 }
 
-/// The placed keyboard and its field, as data.
-///
-/// The fitting, the placement and the labels are the work; mapping this onto a
-/// generated `KbCell` is not. Two programs draw this screen -- flipctl and the boot
-/// menu -- and they have different compiled components, so what they share is this.
+/// Full virtual keyboard layout for callers that draw the grid.
+/// The shell's single-line prompts use `fit_input` directly.
 pub struct View {
     pub title: String,
     /// The text as much of it as fits, with the cursor's offset inside it.

@@ -25,7 +25,8 @@
 // as it is for the Ethernet dump: the modals size themselves around their content
 // and Slint cannot take a maximum across a model.
 import { FlipperTheme } from "@theme";
-import { SelectorFrame, TabHeader, Scrollbar } from "frame.slint";
+import { Modal, ModalChrome } from "modal.slint";
+import { SelectorFrame, Scrollbar, SoftBar } from "frame.slint";
 import { ChevronStatus } from "list.slint";
 import { CardChevron } from "card.slint";
 import { StatusBar, PanelStatus } from "statusbar.slint";
@@ -145,117 +146,6 @@ component PressFill inherits Rectangle {
         stroke: false;
         shadow: false;
         radius: FlipperTheme.small;
-    }
-}
-
-// The tab, the frame under it and the scrim behind both: what all three modals
-// have in common. The content goes in `body`, already clipped to the frame's
-// interior, and is positioned relative to it.
-component ModalChrome inherits Rectangle {
-    in property <string> tab;
-    in property <length> frame_x;
-    in property <length> frame_w;
-    in property <length> frame_y;
-    in property <length> frame_h;
-    // Whatever the modal is waiting on, over its own body.
-    in property <bool> busy;
-    in property <int> spin_frame;
-    // A short message at the foot of the frame, in a black pill.
-    in property <string> toast;
-
-    width: 100%;
-    height: 100%;
-    background: FlipperTheme.overlay.with-alpha(FlipperTheme.overlay_alpha);
-
-    // The frame's body. Its top-left corner is square so it tucks flush against
-    // the tab's bottom-left; the other three are rounded.
-    SelectorFrame {
-        x: root.frame_x;
-        y: root.frame_y;
-        frame_w: root.frame_w;
-        frame_h: root.frame_h;
-        filled: true;
-        stroke: true;
-        shadow: false;
-        radius: FlipperTheme.menu;
-        round_tl: false;
-        fill_color: FlipperTheme.white;
-        stroke_color: FlipperTheme.black;
-    }
-
-    TabHeader {
-        x: root.frame_x;
-        y: root.frame_y - FlipperTheme.wifi_tab_h;
-        label: root.tab;
-    }
-
-    // The content, clipped inside the border: a row scrolled half out of view is
-    // cut by the frame rather than drawn over it.
-    body := Rectangle {
-        x: root.frame_x + 1px;
-        y: root.frame_y + 1px;
-        width: root.frame_w - 2px;
-        height: root.frame_h - 2px;
-        background: transparent;
-        clip: true;
-        @children
-    }
-
-    // Waiting: a heavier wash over the body with the spinner on it, so what is
-    // underneath is still legible as context but plainly not current.
-    if root.busy: Rectangle {
-        x: root.frame_x + 1px;
-        y: root.frame_y + 1px;
-        width: root.frame_w - 2px;
-        height: root.frame_h - 2px;
-        background: FlipperTheme.overlay.with-alpha(FlipperTheme.wash_alpha);
-    }
-    if root.busy: Image {
-        x: root.frame_x + Math.floor((root.frame_w - FlipperTheme.spin_w) / 2 / 1px) * 1px;
-        y: root.frame_y + Math.floor((root.frame_h - FlipperTheme.spin_h) / 2 / 1px) * 1px;
-        width: FlipperTheme.spin_w;
-        height: FlipperTheme.spin_h;
-        source: @image-url("../assets/icons/spinner_22x20px.png");
-        source-clip-x: 0;
-        source-clip-y: root.spin_frame * (FlipperTheme.spin_h / 1px);
-        source-clip-width: FlipperTheme.spin_w / 1px;
-        source-clip-height: FlipperTheme.spin_h / 1px;
-    }
-
-    if root.toast != "": Rectangle {
-        toast_ref := Text {
-            visible: false;
-            text: root.toast;
-            font-size: 16px;
-            font-family: "HaxrCorp 4090";
-        }
-        property <length> pill_w: (toast_ref.width - 1px) + 2 * FlipperTheme.wifi_toast_pad;
-
-        x: root.frame_x + Math.floor((root.frame_w - self.pill_w) / 2 / 1px) * 1px;
-        y: root.frame_y + root.frame_h - FlipperTheme.wifi_toast_h
-            - FlipperTheme.wifi_toast_pad_b;
-        width: self.pill_w;
-        height: FlipperTheme.wifi_toast_h;
-        background: transparent;
-
-        SelectorFrame {
-            x: 0;
-            y: 0;
-            frame_w: parent.width;
-            frame_h: parent.height;
-            filled: true;
-            stroke: false;
-            shadow: false;
-            radius: FlipperTheme.menu;
-        }
-        Text {
-            x: FlipperTheme.wifi_toast_pad;
-            y: Math.floor((parent.height - FlipperTheme.kb_text_ink_h) / 2 / 1px) * 1px;
-            text: root.toast;
-            font-size: 16px;
-            font-family: "HaxrCorp 4090";
-            color: FlipperTheme.white;
-        }
     }
 }
 

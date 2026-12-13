@@ -19,7 +19,7 @@ Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet 
   - Read the **PIN** shown right on that menu line (for example, `USB: 482910`), open `http://10.55.0.1:8899/` in your browser, and enter the PIN to unlock. [Web KVM in a Browser](web-kvm.md) explains the pages.
   - Switch it back to **`Off`** when you are done, and port `8899` closes right away. `Log out` in the top bar ends the login in one browser only.
 - **Choosing the PIN** (`Menu -> Network -> Web KVM PIN`):
-  - **`PIN`** shows the PIN. Press `OK` to type your own PIN of 6 to 12 digits. Your own PIN sets `New PIN` to `Never`, so that it stays.
+  - **`PIN`** shows the current PIN. Press **OK**, enter 6 to 12 digits, then press **Enter** to save. This sets **New PIN** to **Never**.
   - **`New PIN`**: **`Each time on`** (the default) makes a new 6-digit PIN each time you turn the Web KVM on from `Off`. A PIN that somebody saw earlier then stops working. **`Never`** keeps the same PIN.
   - **`Make a new PIN`** changes the PIN now.
   - When the PIN changes, every browser must log in again.
