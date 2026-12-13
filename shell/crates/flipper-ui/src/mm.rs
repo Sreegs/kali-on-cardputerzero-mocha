@@ -108,7 +108,7 @@ pub fn m2_blocked() -> bool {
 /// Block or unblock the M.2 slot's radio switch.
 ///
 /// The switch's `soft` file in sysfs, found by name since the numbers depend on probe
-/// order, written as root through `sudo -n` as flipctl does every privileged thing:
+/// order, written as root after an explicit switch on the panel:
 /// nothing gives flipctl's user, and so its apps, the radios. Blocking it turns the
 /// module's radio off in hardware, and NetworkManager then has ModemManager disable
 /// the modem; unblocking brings it back in a few seconds.
@@ -119,16 +119,19 @@ pub fn set_m2_blocked(blocked: bool) -> std::io::Result<()> {
         .map(|e| e.path())
         .find(|p| read(p.join("name")).trim() == M2_SWITCH)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, M2_SWITCH))?;
-    let out = std::process::Command::new("sudo")
-        .args(["-n", "sh", "-c", "echo \"$1\" > \"$2/soft\"", "sh"])
-        .arg(if blocked { "1" } else { "0" })
-        .arg(&switch)
-        .stdin(std::process::Stdio::null())
-        .output()?;
-    if out.status.success() {
-        return Ok(());
-    }
-    Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()))
+    crate::admin::run(
+        crate::admin::Action::Radio,
+        &[
+            "/bin/sh",
+            "-c",
+            r#"echo "$1" > "$2/soft""#,
+            "sh",
+            if blocked { "1" } else { "0" },
+            &switch.to_string_lossy(),
+        ],
+        |_| {},
+    )
+    .map_err(std::io::Error::other)
 }
 
 #[cfg(feature = "modem")]

@@ -4284,6 +4284,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             eprintln!("sudo           local prompts unavailable: {e}");
         }
     }
+    let mut modem_change: Option<(bool, std::sync::mpsc::Receiver<std::io::Result<()>>)> = None;
+    let mut power: Option<std::sync::mpsc::Receiver<String>> = None;
     let mut uninstalling: Option<(String, std::sync::mpsc::Receiver<std::io::Result<()>>)> = None;
     // A key whose release belongs to nobody: the one that opened the deck.
     //
@@ -6335,6 +6337,56 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
 
+        if !lock.locked {
+            let mut failure = None;
+            if let Some(rx) = &power {
+                match rx.try_recv() {
+                    Ok(why) => {
+                        failure = Some(why);
+                        power = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => power = None,
+                    Err(_) => {}
+                }
+            }
+            if let Some((sim, rx)) = &modem_change {
+                if let Ok(result) = rx.try_recv() {
+                    let sim = *sim;
+                    modem_change = None;
+                    match result {
+                        Err(e) => failure = Some(e.to_string()),
+                        Ok(()) => {
+                            if let Some(detail::Live::Modem(m)) = live.as_mut() {
+                                if sim {
+                                    m.forget_card();
+                                    m.page = flipper_ui::modem::Page::Main;
+                                    screen.set_breadcrumb(
+                                        demo::crumb(&stack, demo::Detail::Modem.title())
+                                            .as_str()
+                                            .into(),
+                                    );
+                                }
+                                if sim || !flipper_ui::mm::m2_blocked() {
+                                    m.switched();
+                                }
+                                detail_dirty = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(why) = failure.filter(|s| s != flipper_ui::admin::CANCELLED) {
+                dialog = Some(Dialog {
+                    lines: dialog_wrap(
+                        &why.split_whitespace().map(str::to_string).collect::<Vec<_>>(),
+                    ),
+                    left: "Back",
+                    right: "",
+                    act: DialogAct::None,
+                });
+            }
+        }
+
         if let Some((name, rx)) = uninstalling.as_ref().filter(|_| !lock.locked) {
             use std::sync::mpsc::TryRecvError;
             let ended = match rx.try_recv() {
@@ -8350,22 +8402,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             live.as_mut().filter(|_| slot == Some(4))
                         {
                             if let Some(card) = m.card() {
-                                let switched = flipper_ui::simsel::set(card.other());
-                                m.forget_card();
-                                match switched {
-                                    Ok(()) => {
-                                        eprintln!("modem          sim {}", card.other().name());
-                                        m.switched();
-                                        if let Some(dev) = m.physdev() {
+                                if modem_change.is_none() {
+                                    let dev = m.physdev();
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    std::thread::spawn(move || {
+                                        let result = flipper_ui::simsel::set(card.other());
+                                        if let (Ok(()), Some(dev)) = (&result, dev) {
                                             flipper_ui::mm::reset(&dev);
                                         }
-                                        m.page = flipper_ui::modem::Page::Main;
-                                        let trail =
-                                            demo::crumb(&stack, demo::Detail::Modem.title());
-                                        screen.set_breadcrumb(trail.as_str().into());
-                                        screen.set_screen(Screen::Modem);
-                                    }
-                                    Err(e) => eprintln!("modem          sim switch: {e}"),
+                                        let _ = tx.send(result);
+                                    });
+                                    modem_change = Some((true, rx));
                                 }
                                 detail_dirty = true;
                             }
@@ -8381,11 +8428,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     } else if slot == Some(4) && d.act == DialogAct::RebootNow {
                         eprintln!("action         rebooting to apply Cap UART setting");
-                        flipper_ui::system::reboot();
+                        if power.is_none() {
+                            power = Some(flipper_ui::system::power(false));
+                        }
                     } else if slot == Some(4) && d.act == DialogAct::EnableCapUartAndReboot {
                         let _ = flipper_ui::leds::cz::set_cap_uart(true);
                         eprintln!("action         enabled Cap UART & rebooting for GPS");
-                        flipper_ui::system::reboot();
+                        if power.is_none() {
+                            power = Some(flipper_ui::system::power(false));
+                        }
                     } else if slot == Some(4) && d.act == DialogAct::EnableUsbGadget {
                         let _ = flipper_ui::leds::cz::enable_usb_gadget_net();
                         if screen.get_screen() == Screen::Menu {
@@ -8808,24 +8859,22 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             if let Some(detail::Live::Modem(m)) = live.as_ref() {
                                 if m.has_switch() {
                                     let block = !flipper_ui::mm::m2_blocked();
-                                    match flipper_ui::mm::set_m2_blocked(block) {
-                                        Ok(()) => {
-                                            eprintln!(
-                                                "modem          radio {}",
-                                                if block { "off" } else { "on" }
-                                            );
-                                            // Back on, it searches for a network afresh.
-                                            if let Some(dev) =
-                                                (!block).then(|| m.physdev()).flatten()
+                                    if modem_change.is_none() {
+                                        let dev = m.physdev();
+                                        let (tx, rx) = std::sync::mpsc::channel();
+                                        std::thread::spawn(move || {
+                                            let result = flipper_ui::mm::set_m2_blocked(block);
+                                            if let (Ok(()), false, Some(dev)) =
+                                                (&result, block, dev)
                                             {
-                                                m.switched();
                                                 flipper_ui::mm::reset_after(
                                                     &dev,
                                                     flipper_ui::mm::RADIO_SETTLE,
                                                 );
                                             }
-                                        }
-                                        Err(e) => eprintln!("modem          radio switch: {e}"),
+                                            let _ = tx.send(result);
+                                        });
+                                        modem_change = Some((false, rx));
                                     }
                                     detail_dirty = true;
                                 }
@@ -9468,11 +9517,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         demo::Act::Reboot => {
                             eprintln!("action         reboot");
-                            flipper_ui::system::reboot();
+                            if power.is_none() { power = Some(flipper_ui::system::power(false)); }
                         }
                         demo::Act::Shutdown => {
                             eprintln!("action         shutdown");
-                            flipper_ui::system::shutdown();
+                            if power.is_none() { power = Some(flipper_ui::system::power(true)); }
                         }
                         demo::Act::HostApp(bundle_key) => {
                             apps = flipper_ui::bundle::discover_all(&flipper_ui::bundle::roots());
@@ -10613,6 +10662,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             || switcher.as_ref().is_some_and(|s| s.animating())
             || installing.is_some()
             || uninstalling.is_some()
+            || power.is_some()
+            || modem_change.is_some()
             || deps.is_some()
             || wifi_op.is_some()
             || !matches!(shop, Shop::Closed | Shop::Open(_) | Shop::Shut)

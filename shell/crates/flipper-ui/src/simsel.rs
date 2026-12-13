@@ -217,9 +217,13 @@ pub fn set(card: Card) -> io::Result<()> {
     if is_root() {
         return set_here(card);
     }
-    as_root(&[card.word()])
-        .map(drop)
-        .ok_or_else(|| io::Error::other(format!("sudo flipctl sim-sel {} refused", card.word())))
+    let exe = std::env::current_exe()?;
+    crate::admin::run(
+        crate::admin::Action::Sim,
+        &[&exe.to_string_lossy(), "sim-sel", card.word()],
+        |_| {},
+    )
+    .map_err(io::Error::other)
 }
 
 /// `read`, in this process: what `flipctl sim-sel` does as root.
