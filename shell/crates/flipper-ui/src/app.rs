@@ -203,17 +203,21 @@ impl AppEntry {
         xdg_home("XDG_DATA_HOME", ".local/share").join("flipctl/apps").join(&self.key)
     }
 
-    /// The short word the list shows beside the name of an app that is run through
-    /// something, and nothing for a bundle, which is the panel's own format.
-    ///
-    /// It is the runtime itself, which for a script is its extension: `py` beside a
-    /// Python one, `js` beside a JavaScript one, and the same word the message names
-    /// when nothing provides it.
+    /// Right-hand badge shared by Apps and App Manager. Built-in Kali launchers
+    /// also have an empty runtime, so check the bundle format explicitly.
     pub fn tag(&self) -> &str {
-        if self.runtime.is_empty() && self.fbdev.is_some() {
-            "m5"
-        } else {
+        if !self.runtime.is_empty() {
             &self.runtime
+        } else if self.fbdev.is_some() {
+            "m5"
+        } else if self
+            .bundle
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().ends_with(b".fap.AppImage"))
+        {
+            "f1"
+        } else {
+            ""
         }
     }
 
@@ -987,17 +991,22 @@ mod tests {
         assert!(ancestors(1).is_empty());
     }
 
-    /// The row says what runs a script, and says nothing for a bundle: that is the
-    /// panel's own format and needs no label.
     #[test]
-    fn only_an_app_run_through_something_is_tagged() {
+    fn app_badges_distinguish_scripts_bundles_launchers_and_m5() {
         let script = AppEntry { runtime: "py".into(), ..Default::default() };
         assert_eq!(script.tag(), "py");
         let native = AppEntry {
             bundle: PathBuf::from("/home/user/Apps/radio-aarch64.fap.AppImage"),
             ..Default::default()
         };
-        assert_eq!(native.tag(), "");
+        assert_eq!(native.tag(), "f1");
+        let plain = AppEntry { bundle: PathBuf::from("radio.AppImage"), ..Default::default() };
+        assert_eq!(plain.tag(), "");
+        let launcher = AppEntry {
+            bundle: PathBuf::from("/usr/share/czctl/apps/System/sysmon.fap.sh"),
+            ..Default::default()
+        };
+        assert_eq!(launcher.tag(), "");
         let m5 = AppEntry {
             fbdev: Some(FbdevExec { prog: "/usr/bin/camera_app".into(), ..Default::default() }),
             deb_pkg: Some(DebMeta {

@@ -47,7 +47,7 @@
 
 ## How to Use `App Manager` & the Two App Stores
 
-All installed apps appear together in **`Menu -> Apps`**, sorted into category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`). M5 apps show an `m5` label on the right, and script apps show their language (`py`, `sh`).
+All installed apps appear together in **`Menu -> Apps`**, sorted into category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`). Both this list and **App Manager → Installed** show a badge on the right for bundles named `*.fap.AppImage` (`f1`), M5 apps (`m5`), and scripts with a runtime (`py`, `sh`).
 
 To install new apps or remove ones you no longer want, open **`Menu -> Settings -> App Manager`**:
 
