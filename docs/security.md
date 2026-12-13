@@ -15,13 +15,13 @@ Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet 
   - **Turns off LAN Web KVM**: if Web KVM was set to `LAN`, Stealth Mode shuts it off automatically until Stealth Mode is turned back off (`USB` Web KVM over the cable still works).
 - **Using Web KVM (`:8899`) safely**:
   - Web KVM is **off by default** so nothing listens on port `8899` until you ask for it.
-  - Open `Menu -> Network -> Web KVM (:8899)` and press Left/Right to pick **`USB`** (reachable only over `10.55.0.1` USB-C and `127.0.0.1`) or **`LAN`** (reachable on Wi-Fi/Ethernet when Stealth Mode is off).
-  - Read the **PIN** shown right on that menu line (for example, `USB: 482910`), open `http://10.55.0.1:8899/` in your browser, and enter the PIN to unlock. [Web KVM in a Browser](web-kvm.md) explains the pages.
-  - Switch it back to **`Off`** when you are done, and port `8899` closes right away. `Log out` in the top bar ends the login in one browser only.
-- **Choosing the PIN** (`Menu -> Network -> Web KVM PIN`):
+  - Open **Web KVM** from **Network** or **Settings**. On **Mode**, press Left/Right to pick **`USB`** (reachable only over `10.55.0.1` USB-C and `127.0.0.1`) or **`LAN`** (reachable on Wi-Fi/Ethernet when Stealth Mode is off).
+  - Enter the **PIN** shown below **Mode** in [Web KVM](web-kvm.md). Plain HTTP leaves the PIN and session unencrypted. Use [HTTPS](web-kvm.md#https-and-sudo) on shared networks and for remote sudo prompts.
+  - Set **Mode** to **OFF** when you are done, and port `8899` closes right away. `Log out` in the top bar ends the login in one browser only.
+- **Choosing the PIN** in **Web KVM**:
   - **`PIN`** shows the current PIN. Press **OK**, enter 6 to 12 digits, then press **Enter** to save. This sets **New PIN** to **Never**.
-  - **`New PIN`**: **`Each time on`** (the default) makes a new 6-digit PIN each time you turn the Web KVM on from `Off`. A PIN that somebody saw earlier then stops working. **`Never`** keeps the same PIN.
-  - **`Make a new PIN`** changes the PIN now.
+  - **`New PIN`**: **`Each time on`** (the default) makes a new 6-digit PIN each time you turn the Web KVM on from `OFF`. A PIN that somebody saw earlier then stops working. **`Never`** keeps the same PIN.
+  - **`Regenerate PIN`** immediately replaces the current PIN with a random 6-digit PIN.
   - When the PIN changes, every browser must log in again.
 - **Wrong PINs**:
   - The Web KVM answers a wrong PIN after 1 second, and all other logins wait during that second. Guesses sent at the same time thus do not go faster.

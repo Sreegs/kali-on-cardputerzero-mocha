@@ -3757,7 +3757,7 @@ fn png(
             "network" => &demo::NETWORK,
             "browser" => &demo::BROWSER,
             "editors" => &demo::EDITORS,
-            "kvm-pin" | "kvm-pin-edit" => &demo::KVM_PIN,
+            "web-kvm" | "kvm-pin" | "kvm-pin-edit" | "kvm-https" => &demo::WEB_KVM,
             "packages" => &demo::PACKAGES,
             "settings" => &demo::SETTINGS,
             "idle" => {
@@ -4348,12 +4348,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         right: &'static str,
         act: DialogAct,
     }
-    // What the dialog's right button does. Only one dialog has one so far: the
-    // airplane block, whose "Turn Off" clears airplane mode and then proceeds to
-    // the row that was blocked.
     #[derive(PartialEq)]
     enum DialogAct {
         None,
+        #[cfg(feature = "remote")]
+        Https(demo::HttpsAction),
         InstallDeps,
         Uninstall(usize),
         Install(usize),
@@ -4371,6 +4370,76 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         /// Install `packages::PACKAGES[i]` in a terminal.
         InstallPackage(usize),
     }
+    #[cfg(feature = "remote")]
+    fn certificate_prompt(action: demo::HttpsAction) -> Dialog {
+        use demo::HttpsAction::*;
+        use flipper_ui::remote::Certificate;
+        let cert = Certificate::current();
+        let (right, lines) = match action {
+            Fingerprint => return certificate_info(cert.fingerprint()),
+            Disable => (
+                "Disable",
+                [
+                    "Disable HTTPS for Web KVM?",
+                    "HTTP exposes the PIN and screen.",
+                    "Remote sudo will be unavailable.",
+                    "Your certificate will be kept.",
+                ],
+            ),
+            Enable if cert == Certificate::Saved => (
+                "Enable",
+                [
+                    "Use HTTPS for Web KVM?",
+                    "Reuse the saved certificate.",
+                    "The fingerprint stays the same.",
+                    "Reconnect using https://",
+                ],
+            ),
+            Enable => (
+                "Enable",
+                [
+                    "Use HTTPS for Web KVM?",
+                    "Create a self-signed certificate.",
+                    "Open tabs must reconnect.",
+                    "Check the new fingerprint.",
+                ],
+            ),
+            Regenerate => (
+                "Replace",
+                [
+                    "Replace the certificate?",
+                    "The CZ will generate a new key.",
+                    "The fingerprint will change.",
+                    "HTTPS settings stay the same.",
+                ],
+            ),
+        };
+        Dialog {
+            lines: lines.into_iter().map(String::from).collect(),
+            left: "Cancel",
+            right,
+            act: DialogAct::Https(action),
+        }
+    }
+
+    #[cfg(feature = "remote")]
+    fn certificate_info(hash: std::io::Result<String>) -> Dialog {
+        let lines = match hash {
+            Ok(hash) => {
+                let mut lines = vec!["HTTPS  /  SHA256 fingerprint".into()];
+                for start in [0, 24, 48, 72] {
+                    lines.push(hash[start..start + 23].to_owned());
+                }
+                lines
+            }
+            Err(e) => {
+                eprintln!("web kvm        certificate: {e}");
+                vec!["Cannot read the certificate.".into(), "Check the certificate files.".into()]
+            }
+        };
+        Dialog { lines, left: "Back", right: "", act: DialogAct::None }
+    }
+
     let mut dialog: Option<Dialog> = None;
     // A dialog that only reports, and when it closes by itself: the lines it was
     // opened with, so a different dialog shown since is never the one closed.
@@ -4447,7 +4516,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             asked: flipper_ui::ipc::Pending,
             over: Screen,
         },
-        /// `Web KVM PIN -> PIN`: a PIN of your own.
+        /// `Web KVM -> PIN`: a PIN of your own.
         KvmPin,
     }
     impl KbFor {
@@ -8106,6 +8175,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 (true, FlipperKey::Down) => selected = (selected + 1).rem_euclid(rows),
                 (true, FlipperKey::Up) => selected = (selected - 1).rem_euclid(rows),
+                #[cfg(feature = "remote")]
+                (true, FlipperKey::Left | FlipperKey::Right)
+                    if matches!(row.stat, demo::Stat::KvmHttps) =>
+                {
+                    // Use the same confirmation as Enter before switching protocols.
+                    press.row(FlipperKey::Ok, Instant::now() + flash);
+                }
                 (true, FlipperKey::Left) | (true, FlipperKey::Right) if is_toggle => {
                     match row.act {
                         demo::Act::Airplane | demo::Act::DebugMode => toggle!(row),
@@ -8367,6 +8443,43 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 // soft key pressed over there is not an answer to it.
                 let covered = switcher.is_some();
                 if let Some(d) = dialog.take().filter(|_| !covered) {
+                    #[cfg(feature = "remote")]
+                    if let (Some(4), DialogAct::Https(action)) = (slot, &d.act) {
+                        use demo::HttpsAction::*;
+                        use flipper_ui::remote::Certificate;
+                        let change = match action {
+                            Enable => Certificate::set_enabled(true),
+                            Disable => Certificate::set_enabled(false),
+                            Regenerate => Certificate::regenerate().map(Some),
+                            Fingerprint => unreachable!("fingerprint has no confirmation"),
+                        };
+                        match change {
+                            Ok(hash) => {
+                                // Replacing a saved certificate leaves existing HTTP sessions alone.
+                                if *action != Regenerate
+                                    || Certificate::current() != Certificate::Saved
+                                {
+                                    web = None;
+                                    cz.active_kvm_cfg = None;
+                                    cz.kvm_sync_now = true;
+                                }
+                                dialog = hash.map(|hash| certificate_info(Ok(hash)));
+                            }
+                            Err(e) => {
+                                eprintln!("web kvm        HTTPS setting: {e}");
+                                dialog = Some(Dialog {
+                                    lines: vec![
+                                        "Could not change Web KVM HTTPS.".into(),
+                                        "Check the certificate and storage.".into(),
+                                    ],
+                                    left: "Back",
+                                    right: "",
+                                    act: DialogAct::None,
+                                });
+                            }
+                        }
+                        demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                    }
                     if d.act == DialogAct::InstallDeps {
                         match (slot, deps.take()) {
                             // Install: run it, streaming output to the log.
@@ -9468,6 +9581,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             // would land on whichever row is selected on arrival.
                             press.cancel();
                             eprintln!("screen         wi-fi");
+                        }
+                        #[cfg(feature = "remote")]
+                        demo::Act::KvmHttps(action) => {
+                            dialog = Some(if remote.is_some() {
+                                Dialog {
+                                    lines: vec!["Use the managed Web KVM".into(), "to configure HTTPS.".into()],
+                                    left: "Back", right: "", act: DialogAct::None,
+                                }
+                            } else {
+                                certificate_prompt(*action)
+                            });
                         }
                         demo::Act::KvmPinSet => {
                             kb = Some(flipper_ui::keyboard::TextInput::draft(cz::kvm_pin::TITLE, ""));

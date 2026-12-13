@@ -27,15 +27,29 @@ The Web KVM is off by default. A PIN protects it. [Stealth Mode and Web KVM Secu
 
 ## Turn On the Web KVM
 
-1. Open `Menu -> Network -> Web KVM (:8899)`.
-2. Press Left or Right to select `USB` or `LAN`:
+1. Open **Web KVM** from **Network** or **Settings**. Both open the same menu.
+2. On **Mode**, press Left or Right to choose `USB` or `LAN`.
    - `USB` is open only over the USB-C cable. [USB-C OTG Gadget](usb-and-wireless.md) tells how to connect the cable.
    - `LAN` is open on Wi-Fi and Ethernet. Stealth Mode turns it off.
-3. Read the PIN on the same menu line, for example `USB: 482910`.
-4. In your browser, open `http://10.55.0.1:8899/` over USB, or `http://<device-ip>:8899/` over LAN.
+3. Read the **PIN** just below **Mode**.
+4. For [HTTPS](#https-and-sudo), open `https://10.55.0.1:8899/` over USB or `https://<device-ip>:8899/` over LAN. With HTTPS off, use `http://` on a trusted connection.
 5. Enter the PIN.
 
 The top bar has the three pages, a `Full screen` button, and `Log out`. `Log out` ends the login in this browser only. On a phone, the labels change to icons, so that each button stays large enough to tap.
+
+## HTTPS and sudo
+
+1. Connect the CZ to the network you plan to use. In **Web KVM**, select **HTTPS** and confirm **Enable**. The first time, the CZ creates a self-signed certificate and shows its SHA-256 fingerprint.
+2. Set **Mode** to **USB** or **LAN**. Reconnect any open tabs using `https://`.
+3. A browser warning is expected. Compare the certificate's SHA-256 fingerprint with **Web KVM → View fingerprint** on the CZ. Only continue if the entire fingerprint matches.
+
+To turn HTTPS off, select **HTTPS** and confirm **Disable**. The CZ keeps your certificate and connection mode. Reconnect using `http://` only on a trusted network. The PIN and screen are unencrypted over HTTP. Re-enabling HTTPS restores the same fingerprint.
+
+The certificate lasts one year. Choose **Regenerate certificate** if it expires or you need a new IP address covered. This replaces the private key and certificate. Verify the new fingerprint before signing in again.
+
+On **Screen** and **App Deck**, HTTPS lets you answer a sudo prompt with your device login password. Only approve actions you requested. All signed-in viewers can see and answer the request. The password stays off the shared screen and keyboard. Over HTTP, answer on the device.
+
+**Managed certificates.** If your browser requires a trusted certificate, install `fullchain.pem` and `privkey.pem` in `/etc/czctl/web-kvm/`. Make the key readable by the shell (`root:kali`, mode `0640`) and run `sudo systemctl restart czctl`. This directory takes priority and requires HTTPS. You can view its fingerprint, but only the administrator can replace it or disable HTTPS. If the files cannot be loaded, Web KVM stays off.
 
 ## Screen
 

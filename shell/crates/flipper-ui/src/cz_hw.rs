@@ -890,17 +890,13 @@ pub mod cz {
         let _ = crate::xdg::write_pref("remote_pin_rotate", if on { "on\n" } else { "off\n" });
     }
 
-    pub fn web_kvm_status() -> String {
+    /// The parent menu can show the connection without disclosing the PIN.
+    pub fn web_kvm_status() -> &'static str {
         match web_kvm_mode() {
-            WebKvmMode::Off => "< OFF >".into(),
-            WebKvmMode::Usb => format!("< USB: {} >", web_kvm_pin()),
-            WebKvmMode::Lan => {
-                if stealth_enabled() {
-                    "< OFF (Stealth) >".into()
-                } else {
-                    format!("< LAN: {} >", web_kvm_pin())
-                }
-            }
+            WebKvmMode::Off => "OFF",
+            WebKvmMode::Usb => "USB",
+            WebKvmMode::Lan if stealth_enabled() => "OFF (Stealth)",
+            WebKvmMode::Lan => "LAN",
         }
     }
 

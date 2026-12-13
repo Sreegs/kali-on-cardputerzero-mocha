@@ -17,6 +17,8 @@
 | Hold `Tab` (`1.2s`) | Lock keypad and turn off LCD PWM backlight | N/A |
 | Hold `Esc` (`2.8s`) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Hold `Esc` `1.2s` or `Ctrl/Opt+F10` closes `ov` overlay or exits `cz-term` |
 
+If the panel asks for your login password, press `Enter` to approve or `Esc` to cancel. Tap `Alt` to show or hide the password, or hold it to peek. For remote approval, use [Web KVM over HTTPS](web-kvm.md#https-and-sudo).
+
 ## Built-In Menus, Terminals & App Stores
 
 - **Kali Arsenal (`[8]` from Idle)**:
@@ -28,13 +30,13 @@
   - **`Menu -> Apps`**: sorts built-in Kali Wayland apps, official and Store-installed [CardputerZero](https://github.com/CardputerZero) M5 apps (`Camera`, `Recorder`, `Files`, `Calculator`, `Compass`, `ZClaw`, `IR Remote`, `IR Chat`, `LoRa`, `GPS`, `NFC`, `SubG Chat`), and Flipper apps into shared category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`).
   - **`Settings -> App Manager`**: single place to check app sizes, uninstall apps you added, open **`[6] M5 Store`**, or browse **`[7] Flipper`** apps.
 - **Network (`Menu -> Network`)**:
-  - `Stealth mode` and `Web KVM (:8899)` (see [Stealth Mode and Web KVM Security](security.md)), `Airplane mode`, `Wi-Fi`, `Bluetooth`, `Ethernet / OTG` (the built-in `lan0` port, USB adapters, and the USB-C `usb0` link), `Net Sharing` and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)), `Routing info`, and `USB OTG Gadget`.
+  - `Stealth mode` and `Web KVM` (see [Stealth Mode and Web KVM Security](security.md)), `Airplane mode`, `Wi-Fi`, `Bluetooth`, `Ethernet / OTG` (the built-in `lan0` port, USB adapters, and the USB-C `usb0` link), `Net Sharing` and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)), `Routing info`, and `USB OTG Gadget`.
 - **Cardputer HW (`Menu -> Cardputer HW`)**:
   - Dedicated strictly to hardware controls and power rails: `Audio Volume`, `LCD Backlight`, `LCD Timeout` (synced with `~/.config/cardputerzero/config.json`), `USB OTG Gadget`, `HDMI Desktop`, `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB-C OTG Mux`, and `14P Cap UART` (`cz-cap-uart on|off|status` to switch `/dev/ttyS0` between 14-pin serial Cap mode and 150 MHz idle battery-save mode).
 - **Web Browser (`Menu -> Web Browser`)**:
   - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser), the text web browser, at the `Start Page` or the `Bookmarks`. `Search Engine` cycles `DuckDuckGo`, `Bing`, `Brave`, and `Marginalia`. You can also open `Browser Help` and `Browser Settings`. If Chawan is not installed, the menu shows `Install Browser`.
 - Settings (`Menu -> Settings`):
-  - Cycle `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`), `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps), and `Ext. Kbd Layout` (the layout of a USB keyboard). You can also open `Text Editor`, `Extra Packages`, `Update Kali CZ`, `App Manager`, system/battery/disk pages, `Lock Screen`, `Reboot`, and `Shutdown`.
+  - Cycle `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`), `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps), and `Ext. Kbd Layout` (the layout of a USB keyboard). You can also open `Text Editor`, `Extra Packages`, `Update Kali CZ`, `App Manager`, system/battery/disk pages, `Web KVM`, `Lock Screen`, `Reboot`, and `Shutdown`.
   - `Text Editor` selects the editor that terminal programs open, such as `Browser Settings` and `sudoedit`. The list shows `vim` (the default), `nano`, `Neovim`, `micro`, and `Helix`, and marks the one in use. Select an installed editor to use it. Select one that is not installed to see its size and install it. The install runs in a terminal and needs a network connection. The choice is in `~/.selected_editor`, the same file that Debian's `select-editor` writes. New shells also set `EDITOR` and `VISUAL` from it, unless you set them yourself.
   - `Extra Packages` lists software that the system does not need: `Web Browser` (Chawan), `Man Pages` (`man`), `tldr Pages`, `Git`, `Build Tools` (`gcc` and `make`), `Search Tools` (`rg`, `fdfind`, and `batcat`), and `Python Dev` (`pip` and `venv`). Each row shows `Installed` or about how much disk it takes. Select a row that is not installed to install it. The install runs in a terminal and needs a network connection. The list also opens `Text Editors` and `Kali Packages`. To remove a package, use `sudo apt remove`.
 - Try M5 Apps with the Stock M5 Launcher (`Menu -> M5 Launcher`):

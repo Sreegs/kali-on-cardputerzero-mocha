@@ -62,6 +62,10 @@ pub fn can_host_apps() -> bool {
 
 /// The rows of `menu` this machine has: everything, less what it cannot do.
 pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
+    #[cfg(feature = "remote")]
+    if std::ptr::eq(menu, &WEB_KVM) {
+        return kvm_rows(&flipper_ui::remote::Certificate::current());
+    }
     let modems = || modem_entries().len();
     menu.rows
         .iter()
@@ -220,6 +224,8 @@ pub enum Act {
     DesktopLaunch(&'static str),
     Stealth,
     WebKvm,
+    #[cfg(feature = "remote")]
+    KvmHttps(HttpsAction),
     /// Type your own Web KVM PIN.
     KvmPinSet,
     /// Whether turning the Web KVM on makes a new PIN.
@@ -295,9 +301,13 @@ pub enum Stat {
     DesktopRes,
     Stealth,
     WebKvm,
+    #[cfg(feature = "remote")]
+    KvmHttps,
     KvmPin,
     KvmPinRotate,
-    KvmPinMenu,
+    KvmMenu,
+    #[cfg(feature = "remote")]
+    KvmCertificate,
     Sharing,
     CapUart,
     Ethernet,
@@ -364,23 +374,68 @@ pub static HARDWARE: Menu = Menu {
     ],
 };
 
+#[cfg(feature = "remote")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpsAction {
+    Enable,
+    Disable,
+    Fingerprint,
+    Regenerate,
+}
+
+#[cfg(feature = "remote")]
+impl HttpsAction {
+    fn available(self, cert: &flipper_ui::remote::Certificate) -> bool {
+        use flipper_ui::remote::Certificate;
+        match self {
+            Self::Enable => matches!(cert, Certificate::Off | Certificate::Saved),
+            Self::Disable => matches!(cert, Certificate::Local),
+            Self::Fingerprint => !matches!(cert, Certificate::Off),
+            Self::Regenerate => matches!(cert, Certificate::Local | Certificate::Saved),
+        }
+    }
+}
+
+#[cfg(feature = "remote")]
+fn kvm_rows(cert: &flipper_ui::remote::Certificate) -> Vec<&'static Row> {
+    WEB_KVM
+        .rows
+        .iter()
+        .filter(|row| match row.act {
+            Act::KvmHttps(action) => action.available(cert),
+            _ => true,
+        })
+        .collect()
+}
+
 #[rustfmt::skip]
-pub static KVM_PIN: Menu = Menu {
-    title: "Web KVM PIN",
+pub static WEB_KVM: Menu = Menu {
+    title: "Web KVM (:8899)",
     rows: &[
+        Row { label: "Mode", icon: 1, frames: 1, stat: Stat::WebKvm, act: Act::WebKvm },
         Row { label: "PIN", icon: 19, frames: 1, stat: Stat::KvmPin, act: Act::KvmPinSet },
         Row { label: "New PIN", icon: 19, frames: 1, stat: Stat::KvmPinRotate, act: Act::KvmPinRotate },
-        Row { label: "Make a new PIN", icon: 19, frames: 1, stat: Stat::None, act: Act::KvmPinNew },
+        Row { label: "Regenerate PIN", icon: 19, frames: 1, stat: Stat::None, act: Act::KvmPinNew },
+        #[cfg(feature = "remote")]
+        Row { label: "HTTPS", icon: 19, frames: 1, stat: Stat::KvmHttps, act: Act::KvmHttps(HttpsAction::Enable) },
+        #[cfg(feature = "remote")]
+        Row { label: "HTTPS", icon: 19, frames: 1, stat: Stat::KvmHttps, act: Act::KvmHttps(HttpsAction::Disable) },
+        #[cfg(feature = "remote")]
+        Row { label: "View fingerprint", icon: 17, frames: 1, stat: Stat::KvmCertificate, act: Act::KvmHttps(HttpsAction::Fingerprint) },
+        #[cfg(feature = "remote")]
+        Row { label: "Regenerate certificate", icon: 19, frames: 1, stat: Stat::None, act: Act::KvmHttps(HttpsAction::Regenerate) },
     ],
 };
+
+const WEB_KVM_ENTRY: Row =
+    Row { label: "Web KVM", icon: 1, frames: 1, stat: Stat::KvmMenu, act: Act::Sub(&WEB_KVM) };
 
 #[rustfmt::skip]
 pub static NETWORK: Menu = Menu {
     title: "Network",
     rows: &[
         Row { label: "Stealth mode", icon: 19, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
-        Row { label: "Web KVM (:8899)", icon: 1, frames: 1, stat: Stat::WebKvm, act: Act::WebKvm },
-        Row { label: "Web KVM PIN", icon: 19, frames: 1, stat: Stat::KvmPinMenu, act: Act::Sub(&KVM_PIN) },
+        WEB_KVM_ENTRY,
         Row { label: "Airplane mode", icon: 9, frames: 10, stat: Stat::Airplane, act: Act::Airplane },
         Row { label: "Wi-Fi", icon: 12, frames: 1, stat: Stat::Wifi, act: Act::Wifi },
         Row { label: "Bluetooth", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
@@ -492,8 +547,7 @@ pub static SETTINGS: Menu = Menu {
         Row { label: "LCD Timeout", icon: 8, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
         Row { label: "Lock Screen", icon: 19, frames: 1, stat: Stat::None, act: Act::LockScreen },
         Row { label: "Stealth mode", icon: 19, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
-        Row { label: "Web KVM (:8899)", icon: 1, frames: 1, stat: Stat::WebKvm, act: Act::WebKvm },
-        Row { label: "Web KVM PIN", icon: 19, frames: 1, stat: Stat::KvmPinMenu, act: Act::Sub(&KVM_PIN) },
+        WEB_KVM_ENTRY,
         Row { label: "HDMI Desktop", icon: 8, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
         Row { label: "USB OTG Gadget", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
         Row { label: "Open M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
@@ -517,6 +571,19 @@ pub static MAIN: Menu = Menu {
         Row { label: "Settings", icon: 7, frames: 10, stat: Stat::None, act: Act::Sub(&SETTINGS) },
     ],
 };
+
+pub(super) fn kvm_summary(mode: &str) -> String {
+    #[cfg(feature = "remote")]
+    if matches!(mode, "USB" | "LAN") {
+        use flipper_ui::remote::Certificate;
+        let protocol = match Certificate::current() {
+            Certificate::Off | Certificate::Saved => "HTTP",
+            Certificate::Local | Certificate::Managed => "HTTPS",
+        };
+        return format!("{mode} / {protocol}");
+    }
+    mode.into()
+}
 
 pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
     if let Some(shown) = super::render_demo::row_status(stat) {
@@ -561,10 +628,29 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::DesktopAudioSink => flipper_ui::desktop::audio_sink_status(),
         Stat::DesktopRes => flipper_ui::desktop::resolution_status(),
         Stat::Stealth => cz::stealth_status(),
-        Stat::WebKvm => cz::web_kvm_status(),
+        Stat::KvmMenu => kvm_summary(cz::web_kvm_status()),
+        Stat::WebKvm => format!("< {} >", cz::web_kvm_status()),
+        #[cfg(feature = "remote")]
+        Stat::KvmHttps => {
+            use flipper_ui::remote::Certificate;
+            match Certificate::current() {
+                Certificate::Off | Certificate::Saved => "< OFF >",
+                Certificate::Local | Certificate::Managed => "< ON >",
+            }
+            .into()
+        }
+        #[cfg(feature = "remote")]
+        Stat::KvmCertificate => {
+            use flipper_ui::remote::Certificate;
+            match Certificate::current() {
+                Certificate::Managed => "Managed HTTPS",
+                Certificate::Local | Certificate::Saved => "Self-signed",
+                Certificate::Off => "",
+            }
+            .into()
+        }
         Stat::KvmPin => super::kvm_pin::pin_status(),
         Stat::KvmPinRotate => super::kvm_pin::rotate_status(),
-        Stat::KvmPinMenu => super::kvm_pin::menu_status(),
         Stat::Sharing => cz::share_status(),
         Stat::CapUart => cz::cap_uart_status(),
         Stat::SearchEngine => super::search_engine::status(),
@@ -611,6 +697,13 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::KvmPinRotate
             | Act::Sharing
             | Act::SearchEngine => "Cycle",
+            #[cfg(feature = "remote")]
+            Act::KvmHttps(action) => match action {
+                HttpsAction::Enable => "Enable",
+                HttpsAction::Disable => "Disable",
+                HttpsAction::Fingerprint => "View",
+                HttpsAction::Regenerate => "Replace",
+            },
             Act::KvmPinSet => "Edit",
             Act::KvmPinNew => "New",
             Act::Editor(i) if super::text_editor::installed(i) => "Select",
@@ -650,6 +743,43 @@ mod tests {
         assert_eq!(find_host_app(&apps[2..], "sysmon"), Some(0), "by file name");
         assert_eq!(find_host_app(&apps, "mon"), None, "not part of a name");
         assert_eq!(find_host_app(&[], "sysmon"), None);
+    }
+
+    #[test]
+    fn network_and_settings_open_the_same_web_kvm_menu() {
+        for parent in [&NETWORK, &SETTINGS] {
+            let mut entries = parent.rows.iter().filter(|row| row.label.starts_with("Web KVM"));
+            let row = entries.next().unwrap();
+            assert!(matches!(row.act, Act::Sub(menu) if std::ptr::eq(menu, &WEB_KVM)));
+            assert!(entries.next().is_none());
+        }
+        assert_eq!(kvm_summary("OFF"), "OFF");
+        assert_eq!(kvm_summary("OFF (Stealth)"), "OFF (Stealth)");
+    }
+
+    #[cfg(feature = "remote")]
+    #[test]
+    fn https_actions_match_the_installed_certificate() {
+        use flipper_ui::remote::Certificate;
+        use HttpsAction::*;
+        let actions = |cert| {
+            let rows = kvm_rows(&cert);
+            assert!(matches!(rows[0].act, Act::WebKvm));
+            assert!(matches!(rows[1].act, Act::KvmPinSet));
+            assert!(matches!(rows[2].act, Act::KvmPinRotate));
+            assert!(matches!(rows[3].act, Act::KvmPinNew));
+            rows[4..]
+                .iter()
+                .map(|row| match row.act {
+                    Act::KvmHttps(a) => a,
+                    _ => panic!("unexpected Web KVM row"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(actions(Certificate::Off), [Enable]);
+        assert_eq!(actions(Certificate::Local), [Disable, Fingerprint, Regenerate]);
+        assert_eq!(actions(Certificate::Saved), [Enable, Fingerprint, Regenerate]);
+        assert_eq!(actions(Certificate::Managed), [Fingerprint]);
     }
 
     #[test]

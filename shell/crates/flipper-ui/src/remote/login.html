@@ -40,7 +40,7 @@
 <div class="card">
   <div class="badge">KALI CYBERDECK KVM</div>
   <h1>Web KVM Locked</h1>
-  <p>Enter the PIN shown on the CardputerZero in <b>Menu &rarr; Network &rarr; Web KVM PIN</b>.</p>
+  <p>Enter the PIN shown on the CardputerZero in <b>Menu &rarr; Network &rarr; Web KVM &rarr; PIN</b>.</p>
   <form id="f">
     <input id="pin" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="••••••" autofocus required>
     <button type="submit">Unlock KVM</button>
@@ -66,7 +66,7 @@
         err.textContent = await res.text();
         pin.value = '';
       } else {
-        err.textContent = 'Wrong PIN. Find it in Menu -> Network -> Web KVM PIN on the device.';
+        err.textContent = 'Wrong PIN. Find it in Menu -> Network -> Web KVM -> PIN on the device.';
         pin.value = '';
         pin.focus();
       }

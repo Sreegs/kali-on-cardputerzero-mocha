@@ -1,4 +1,4 @@
-//! `Web KVM PIN`: see the PIN, set your own, make a new one, and choose whether
+//! Web KVM lets you see the PIN, set your own, make a new one, and choose whether
 //! turning the Web KVM on makes a new one.
 
 use flipper_ui::leds::cz;
@@ -49,11 +49,6 @@ pub fn pin_status() -> String {
 /// The `New PIN` row.
 pub fn rotate_status() -> String {
     if cz::web_kvm_pin_rotates() { "< Each time on >" } else { "< Never >" }.into()
-}
-
-/// The `Web KVM PIN` row that opens the menu.
-pub fn menu_status() -> String {
-    if cz::web_kvm_pin_rotates() { "New each time" } else { "Fixed" }.into()
 }
 
 #[cfg(test)]
