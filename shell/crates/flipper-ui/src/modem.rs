@@ -395,7 +395,7 @@ pub fn status(m: &Modem, blocked: bool) -> String {
         },
         STATE_LOCKED => "SIM locked".into(),
         // MM's own off, without the switch: NetworkManager's WWAN radio, or mmcli.
-        STATE_DISABLED | STATE_DISABLING => "Off".into(),
+        STATE_DISABLED | STATE_DISABLING => "OFF".into(),
         STATE_CONNECTED => operator(m).unwrap_or_else(|| "Connected".into()),
         // On a network and staying there: nothing is bringing data up, which is
         // NetworkManager's to do with a profile that fits the SIM.
@@ -1403,6 +1403,9 @@ mod tests {
     fn the_entry_says_what_is_wrong_first() {
         let m = rm520();
         assert_eq!(status(&m, true), "Disabled");
+        for state in [mm::STATE_DISABLED, mm::STATE_DISABLING] {
+            assert_eq!(status(&Modem { state, ..m.clone() }, false), "OFF");
+        }
         let no_sim =
             Modem { state: mm::STATE_FAILED, failed_reason: mm::FAILED_SIM_MISSING, ..m.clone() };
         assert_eq!(status(&no_sim, false), "No SIM");

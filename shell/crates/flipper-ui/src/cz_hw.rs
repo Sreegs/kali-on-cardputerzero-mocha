@@ -546,7 +546,12 @@ pub mod cz {
     }
 
     pub fn hdmi_status() -> String {
-        format!("< {} >", hdmi_mode())
+        match hdmi_mode() {
+            "always" => "< Always >",
+            "off" => "< OFF >",
+            _ => "< Auto >",
+        }
+        .into()
     }
 
     pub fn step_hdmi_mode(forward: bool) -> bool {

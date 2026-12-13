@@ -127,7 +127,7 @@ pub fn step(raw_now: u8, up: bool) -> u8 {
 /// How a setting reads on screen.
 pub fn label(raw: u8) -> String {
     if raw == 0 {
-        "Off".into()
+        "OFF".into()
     } else {
         format!("{}%", percent(raw))
     }
@@ -199,7 +199,7 @@ mod tests {
         }
         assert_eq!(
             seen,
-            ["Off", "5%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"]
+            ["OFF", "5%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"]
         );
         assert_eq!(at, 255);
         assert_eq!(step(0, false), 0);
