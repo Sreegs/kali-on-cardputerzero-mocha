@@ -142,10 +142,11 @@ mod tests {
         screen.show().unwrap();
         screen.set_screen(Screen::TextInput);
         let mut input = TextInput::draft("Password", "abé12345");
-        let password = Kind::Password { retry: None };
+        let password = Kind::Password { retry: Some("Wrong password. Check it and try again.") };
         password.apply(&screen, &input, Reveal::Masked, true);
         assert_eq!(screen.get_kb_text(), "********");
-        assert_eq!(screen.get_kb_verb(), "Join");
+        assert_eq!(screen.get_kb_verb(), "Retry");
+        assert!(screen.get_kb_hint().starts_with("Wrong password"));
         assert!(screen.get_kb_warning().is_empty());
         let hidden = render_frame(&window).unwrap();
         password.apply(&screen, &input, Reveal::Peeking, true);
@@ -155,6 +156,7 @@ mod tests {
         input.type_backspace();
         password.apply(&screen, &input, Reveal::Masked, true);
         assert!(!screen.get_kb_warning().is_empty());
+        assert!(!screen.get_kb_hint().starts_with("Wrong password"));
         let pin = TextInput::draft("Set PIN", "004219");
         Kind::Pin.apply(&screen, &pin, Reveal::Masked, true);
         assert_eq!(screen.get_kb_text(), "******");

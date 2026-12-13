@@ -2219,7 +2219,7 @@ mod wifi {
         JoinOpen,
         /// Joining with a passphrase that was just typed. A failure goes back to
         /// the keyboard with the reason on it.
-        JoinKeyed(String),
+        JoinKeyed { ssid: String, draft: String },
         /// Leaving or deleting. Either way the modal closes when it lands.
         Profile,
         /// A per-network toggle leaves the settings page open.
@@ -2294,7 +2294,7 @@ mod wifi {
         assert!(Op::Profile.shows_busy());
         assert!(Op::JoinSaved("Home".into()).shows_busy());
         assert!(Op::JoinOpen.shows_busy());
-        assert!(Op::JoinKeyed("Home".into()).shows_busy());
+        assert!(Op::JoinKeyed { ssid: "Home".into(), draft: String::new() }.shows_busy());
     }
 
     pub type PendingOp = (Op, std::sync::mpsc::Receiver<Result<(), String>>);
@@ -3939,7 +3939,7 @@ fn png(
             _ => (
                 Kind::Password { retry: Some("Wrong password. Check it and try again.") },
                 "Password for Studio",
-                String::new(),
+                "Sample-key14".into(),
             ),
         };
         let input = flipper_ui::keyboard::TextInput::draft(title, &value);
@@ -8527,7 +8527,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             if let Some(password) = value {
                                 let joining = ssid.clone();
                                 wifi_op = Some((
-                                    wifi::Op::JoinKeyed(ssid.clone()),
+                                    wifi::Op::JoinKeyed {
+                                        ssid: ssid.clone(),
+                                        draft: password.clone(),
+                                    },
                                     wifi::spawn_op(move || {
                                         flipper_ui::wifi::connect(&joining, &password)
                                     }),
@@ -9974,7 +9977,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                     let op_kind = if qr.password.is_empty() {
                                         wifi::Op::JoinOpen
                                     } else {
-                                        wifi::Op::JoinKeyed(qr.ssid.clone())
+                                        wifi::Op::JoinKeyed {
+                                            ssid: qr.ssid.clone(),
+                                            draft: String::new(),
+                                        }
                                     };
                                     wifi_op = Some((
                                         op_kind,
@@ -10050,10 +10056,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     Ok(Err(e)) => {
                         eprintln!("wifi           {e}");
                         match &op {
-                            wifi::Op::JoinSaved(ssid) | wifi::Op::JoinKeyed(ssid) => {
+                            // Only a password typed for this attempt can be edited again.
+                            // Never import saved credentials or a scanned QR secret.
+                            wifi::Op::JoinSaved(ssid) | wifi::Op::JoinKeyed { ssid, .. } => {
+                                let draft = match &op {
+                                    wifi::Op::JoinKeyed { draft, .. } => draft.as_str(),
+                                    _ => "",
+                                };
                                 kb = Some(flipper_ui::keyboard::TextInput::draft(
                                     &format!("Password for {ssid}"),
-                                    "",
+                                    draft,
                                 ));
                                 kb_for = KbFor::Passphrase {
                                     ssid: ssid.clone(),
