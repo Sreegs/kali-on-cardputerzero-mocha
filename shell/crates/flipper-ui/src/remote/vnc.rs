@@ -5,6 +5,7 @@
 //! with wayvnc on 127.0.0.1 only, even when Remote VNC is off: nothing new is
 //! reachable from the network. The desktop stops a while after the last tab closes.
 
+use super::tls::Wire;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -203,7 +204,7 @@ fn connect_vnc(deadline: Instant) -> Option<TcpStream> {
 
 /// Answer the WebSocket upgrade, start the desktop, and carry bytes both ways
 /// until either side closes.
-pub fn bridge(ws: TcpStream, key: &str, protocols: &str, keyboard: bool) -> std::io::Result<()> {
+pub fn bridge(ws: Wire, key: &str, protocols: &str, keyboard: bool) -> std::io::Result<()> {
     eprintln!(
         "web vnc        tab opened, {}",
         if keyboard { "with a keyboard" } else { "touch only" }
@@ -223,7 +224,7 @@ pub fn bridge(ws: TcpStream, key: &str, protocols: &str, keyboard: bool) -> std:
     result
 }
 
-fn carry(mut ws: TcpStream, key: &str, protocols: &str) -> std::io::Result<()> {
+fn carry(mut ws: Wire, key: &str, protocols: &str) -> std::io::Result<()> {
     let binary = protocols.split(',').any(|p| p.trim() == "binary");
     write!(
         ws,
@@ -245,10 +246,10 @@ fn carry(mut ws: TcpStream, key: &str, protocols: &str) -> std::io::Result<()> {
     let _ = vnc.set_nodelay(true);
     let _ = ws.set_nodelay(true);
 
-    let ws_out = Arc::new(Mutex::new(ws.try_clone()?));
+    let ws_out = Arc::new(Mutex::new(ws.clone()));
     let mut vnc_in = vnc.try_clone()?;
     let out = ws_out.clone();
-    let ws_peer = ws.try_clone()?;
+    let ws_peer = ws.clone();
     let pump = std::thread::Builder::new().name("web-vnc-out".into()).spawn(move || {
         let _ = vnc_to_ws(&mut vnc_in, &out);
         // wayvnc is gone: close the tab's socket, which ends the loop below.
@@ -324,11 +325,7 @@ fn read_frame(r: &mut impl Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
     Ok(Some((opcode, data)))
 }
 
-fn ws_to_vnc(
-    ws: &mut TcpStream,
-    vnc: &mut TcpStream,
-    ws_out: &Arc<Mutex<TcpStream>>,
-) -> std::io::Result<()> {
+fn ws_to_vnc(ws: &mut Wire, vnc: &mut TcpStream, ws_out: &Arc<Mutex<Wire>>) -> std::io::Result<()> {
     while let Some((opcode, data)) = read_frame(ws)? {
         match opcode {
             0x0..=0x2 => vnc.write_all(&data)?,
@@ -364,7 +361,7 @@ fn usable_logins(types: &[u8]) -> Vec<u8> {
     }
 }
 
-fn vnc_to_ws(vnc: &mut TcpStream, out: &Arc<Mutex<TcpStream>>) -> std::io::Result<()> {
+fn vnc_to_ws(vnc: &mut TcpStream, out: &Arc<Mutex<Wire>>) -> std::io::Result<()> {
     let send = |data: &[u8]| -> std::io::Result<()> {
         let mut ws = out.lock().unwrap_or_else(|e| e.into_inner());
         write_frame(&mut *ws, 0x2, data)

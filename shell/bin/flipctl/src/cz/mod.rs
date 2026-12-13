@@ -142,12 +142,21 @@ pub fn sync_managed_web_kvm(
         WebKvmMode::Lan => (&["[::]:8899"], false),
         WebKvmMode::Off => unreachable!(),
     };
-    let auth = AuthConfig::new(pin.clone(), usb_only);
+    let certificate = flipper_ui::remote::Certificate::current();
+    let auth = match certificate.configure(AuthConfig::new(pin.clone(), usb_only)) {
+        Ok(auth) => auth,
+        Err(e) => {
+            eprintln!("remote view    TLS configuration failed: {e}");
+            *active_cfg = None;
+            return;
+        }
+    };
     match RemoteView::bind_secured(addrs, assets_dir.to_path_buf(), Some(auth)) {
         Ok(view) => {
             let cnt = view.bound_count();
+            let scheme = if view.https() { "https" } else { "http" };
             eprintln!(
-                "remote view    http://{}/ (mode={}, pin-protected, {} listener(s))",
+                "remote view    {scheme}://{}/ (mode={}, pin-protected, {} listener(s))",
                 view.addr(),
                 effective.as_str(),
                 cnt

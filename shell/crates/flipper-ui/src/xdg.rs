@@ -110,7 +110,7 @@ pub fn read_pref(name: &str) -> Option<String> {
     read_pref_in(&config_dir(), name)
 }
 
-fn atomic_write_file(path: &Path, content: &[u8], mode: u32) -> std::io::Result<()> {
+pub(crate) fn atomic_write_file(path: &Path, content: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};

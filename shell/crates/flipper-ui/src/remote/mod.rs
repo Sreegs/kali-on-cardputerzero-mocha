@@ -1,7 +1,7 @@
 //! Browser remote view: watch the panel and press its buttons from a PC.
 //!
-//! std only. No HTTP crate, no WebSocket, so no SHA-1 and no base64 handshake:
-//! frames go out as an HTTP/1.1 chunked response that the browser reads with
+//! rustls handles optional HTTPS. The HTTP server uses the standard library.
+//! Frames go out as an HTTP/1.1 chunked response that the browser reads with
 //! `fetch` and a `ReadableStream`, and key presses come back as small POSTs. The
 //! whole server is one accept thread plus one thread per connection.
 //!
@@ -24,6 +24,10 @@ use crate::pixel::Gray8;
 use crate::pixel::Rect;
 use crate::platform::{Frame, FrameSink, InputSource};
 
+mod certificate;
+pub use certificate::Certificate;
+mod tls;
+use tls::Wire;
 pub mod vnc;
 use crate::{FlipperKey, KeyEvent};
 
@@ -75,6 +79,8 @@ struct ViewerQueue {
 }
 
 struct Shared {
+    // Close every transport on rebind, including idle Desktop WebSockets.
+    connections: Mutex<Vec<std::sync::Weak<TcpStream>>>,
     /// The registered viewers, each with its own queue.
     ///
     /// Deliberately not a damage accumulator. Per-frame damage sounds like the
@@ -132,32 +138,27 @@ struct Shared {
 #[derive(Clone)]
 pub struct AuthConfig {
     pub pin: String,
-    pub session_token: String,
+    session_token: String,
     pub usb_only: bool,
+    tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 impl AuthConfig {
     pub fn new(pin: String, usb_only: bool) -> Self {
-        Self { pin, session_token: random_hex_token(), usb_only }
+        Self { pin, session_token: String::new(), usb_only, tls: None }
+    }
+
+    /// An installed certificate makes HTTPS mandatory, including PIN login.
+    pub fn with_tls(mut self, dir: &std::path::Path) -> std::io::Result<Self> {
+        self.tls = Some(tls::config(&dir.join("fullchain.pem"), &dir.join("privkey.pem"))?);
+        Ok(self)
     }
 }
 
-fn random_hex_token() -> String {
+fn random_hex_token() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut bytes);
-    } else {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        bytes.copy_from_slice(&seed.to_le_bytes());
-    }
-    let mut out = String::with_capacity(32);
-    for b in bytes {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
 }
 
 /// Wrong PINs, counted across every connection.
@@ -239,6 +240,7 @@ pub struct RawKeyEvent {
 }
 
 pub struct RemoteView {
+    https: bool,
     shared: Arc<Shared>,
     events: Receiver<KeyEvent>,
     raw_events: Receiver<RawKeyEvent>,
@@ -250,6 +252,10 @@ pub struct RemoteView {
 impl Drop for RemoteView {
     fn drop(&mut self) {
         self.shared.stopped.store(true, Ordering::SeqCst);
+        for connection in self.shared.connections.lock().unwrap().iter().filter_map(|c| c.upgrade())
+        {
+            let _ = connection.shutdown(std::net::Shutdown::Both);
+        }
         {
             let viewers = self.shared.viewer_queues.lock().unwrap_or_else(|e| e.into_inner());
             for viewer in viewers.iter() {
@@ -281,8 +287,11 @@ impl RemoteView {
     pub fn bind_secured(
         addrs: &[&str],
         assets: PathBuf,
-        auth: Option<AuthConfig>,
+        mut auth: Option<AuthConfig>,
     ) -> std::io::Result<Self> {
+        if let Some(cfg) = auth.as_mut() {
+            cfg.session_token = random_hex_token()?;
+        }
         // A Desktop tab left open by an earlier czctl has nobody serving it now.
         vnc::reset();
         let mut listeners = Vec::new();
@@ -304,6 +313,7 @@ impl RemoteView {
         let local = bound_addrs[0];
 
         let shared = Arc::new(Shared {
+            connections: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
             viewers: AtomicUsize::new(0),
             viewer_queues: Mutex::new(Vec::new()),
@@ -327,7 +337,12 @@ impl RemoteView {
                 .spawn(move || accept_loop(listener, shared, tx, raw_tx, assets, auth))?;
         }
 
-        Ok(Self { shared, events, raw_events, addr: local, bound_addrs, last_viewers: 0 })
+        let https = auth.as_ref().is_some_and(|cfg| cfg.tls.is_some());
+        Ok(Self { https, shared, events, raw_events, addr: local, bound_addrs, last_viewers: 0 })
+    }
+
+    pub fn https(&self) -> bool {
+        self.https
     }
 
     pub fn bound_count(&self) -> usize {
@@ -510,10 +525,10 @@ fn origin_matches_host(origin: &str, host: &str) -> bool {
     !origin_authority.is_empty() && origin_authority.eq_ignore_ascii_case(host.trim())
 }
 
-fn has_valid_cookie(cookie_hdr: &str, expected_token: &str) -> bool {
+fn has_valid_cookie(cookie_hdr: &str, name: &str, expected_token: &str) -> bool {
     for part in cookie_hdr.split(';') {
         if let Some((k, v)) = part.trim().split_once('=') {
-            if k.trim() == "cz_kvm" && ct_eq(v.trim(), expected_token) {
+            if k.trim() == name && ct_eq(v.trim(), expected_token) {
                 return true;
             }
         }
@@ -548,7 +563,22 @@ fn serve(
 
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+    stream.set_write_timeout(Some(Duration::from_secs(12)))?;
+    let tls = auth.and_then(|cfg| cfg.tls.as_ref());
+    let socket = Arc::new(stream);
+    {
+        let mut connections = shared.connections.lock().unwrap();
+        if shared.stopped.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        connections.retain(|c| c.strong_count() > 0);
+        connections.push(Arc::downgrade(&socket));
+    }
+    let mut stream = Wire::open(socket, tls)?;
+    let secure = stream.secure();
+    let cookie_name = if secure { "__Host-cz_kvm" } else { "cz_kvm" };
+    let secure_flag = if secure { "; Secure" } else { "" };
+    let mut reader = BufReader::new(stream.clone());
 
     let mut request = String::new();
     if reader.read_line(&mut request)? == 0 {
@@ -594,13 +624,18 @@ fn serve(
         }
     }
 
-    // Remove the short header read timeout before streaming or long-running actions.
-    let _ = stream.set_read_timeout(None);
-
     let path = target.split('?').next().unwrap_or("/");
 
     if let Some(cfg) = auth {
-        if !is_allowed_host(&host_hdr) {
+        if tls.is_some() && !secure {
+            return write_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"This device uses HTTPS. Open https:// followed by the device address and :8899.",
+            );
+        }
+        if !is_allowed_host(&host_hdr) && !stream.matches_name(strip_port(&host_hdr)) {
             return write_response(
                 &mut stream,
                 "403 Forbidden",
@@ -609,10 +644,13 @@ fn serve(
             );
         }
         // A WebSocket is a GET that carries input, so it is held to the same rule.
-        if (method == "POST" || !ws_key.is_empty())
-            && !origin_hdr.is_empty()
-            && !origin_matches_host(&origin_hdr, &host_hdr)
-        {
+        let writes = method == "POST" || !ws_key.is_empty();
+        let forbidden = if secure {
+            (writes || !origin_hdr.is_empty()) && origin_hdr != format!("https://{host_hdr}")
+        } else {
+            writes && !origin_hdr.is_empty() && !origin_matches_host(&origin_hdr, &host_hdr)
+        };
+        if forbidden {
             return write_response(
                 &mut stream,
                 "403 Forbidden",
@@ -642,7 +680,7 @@ fn serve(
                 write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                     Set-Cookie: cz_kvm={}; Path=/; HttpOnly; SameSite=Strict\r\n\
+                     Set-Cookie: {cookie_name}={}; Path=/; HttpOnly; SameSite=Strict{secure_flag}\r\n\
                      Content-Length: 11\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n\
                      {{\"ok\":true}}",
                     cfg.session_token
@@ -656,13 +694,13 @@ fn serve(
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\
-                 Set-Cookie: cz_kvm=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict\r\n\
+                 Set-Cookie: {cookie_name}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict{secure_flag}\r\n\
                  Content-Length: 2\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nok"
             )?;
             return stream.flush();
         }
 
-        if !has_valid_cookie(&cookie_hdr, &cfg.session_token) {
+        if !has_valid_cookie(&cookie_hdr, cookie_name, &cfg.session_token) {
             let login_page = include_str!("login.html");
             if method == "GET"
                 && matches!(
@@ -760,6 +798,7 @@ fn serve(
         ("GET", "/vnc") if !ws_key.is_empty() => {
             let keyboard =
                 target.split_once('?').is_some_and(|(_, q)| q.split('&').any(|p| p == "kbd=1"));
+            stream.set_read_timeout(None)?;
             vnc::bridge(stream, &ws_key, &ws_protocols, keyboard)
         }
         ("GET", "/vnc/login") => write_response(
@@ -1067,7 +1106,7 @@ fn parse_raw_input(body: &[u8], received_at: Instant) -> Option<RawKeyEvent> {
 /// script asks for 0, so the browser revalidates it on every load rather than
 /// running whatever it kept from an earlier deploy.
 fn write_cached(
-    stream: &mut TcpStream,
+    stream: &mut Wire,
     content_type: &str,
     body: &[u8],
     max_age: u32,
@@ -1086,14 +1125,14 @@ fn write_cached(
 }
 
 fn write_response(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     status: &str,
     content_type: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n\
+        "HTTP/1.1 {status}\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nContent-Type: {content_type}\r\n\
          Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
@@ -1106,7 +1145,7 @@ fn write_response(
 /// Chunk boundaries are not visible to `fetch`, so the frame header is in-band
 /// and the browser reassembles. Registering as a viewer here is what un-gates
 /// `commit`.
-fn stream_frames(mut stream: TcpStream, shared: &Arc<Shared>) -> std::io::Result<()> {
+fn stream_frames(mut stream: Wire, shared: &Arc<Shared>) -> std::io::Result<()> {
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
@@ -1147,18 +1186,14 @@ fn stream_frames(mut stream: TcpStream, shared: &Arc<Shared>) -> std::io::Result
 
 /// An 8-byte header describing a zero-area region. The page ignores it; its only
 /// job is to make a vanished viewer show up as a write error.
-fn write_heartbeat(stream: &mut TcpStream) -> std::io::Result<()> {
+fn write_heartbeat(stream: &mut Wire) -> std::io::Result<()> {
     write!(stream, "{:x}\r\n", HEADER)?;
     stream.write_all(&[0u8; HEADER])?;
     stream.write_all(b"\r\n")?;
     stream.flush()
 }
 
-fn pump(
-    stream: &mut TcpStream,
-    viewer: &Arc<ViewerQueue>,
-    shared: &Arc<Shared>,
-) -> std::io::Result<()> {
+fn pump(stream: &mut Wire, viewer: &Arc<ViewerQueue>, shared: &Arc<Shared>) -> std::io::Result<()> {
     let frame_time = Duration::from_millis(1000 / MAX_FPS);
     let mut body = Vec::new();
     // When the last frame went out, so the rate limit can be a minimum interval

@@ -757,7 +757,7 @@ fn ipv6_by_interface() -> std::collections::HashMap<String, Vec<String>> {
 ///
 /// Written out in shortest form by `sysinfo::format_ipv6`, which is the same
 /// RFC 5952 collapse this used to carry its own copy of.
-fn ipv6_list() -> Vec<(String, String)> {
+pub(crate) fn ipv6_list() -> Vec<(String, String)> {
     let mut out = Vec::new();
     let Some(text) = read("/proc/net/if_inet6") else {
         return out;
