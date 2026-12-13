@@ -650,6 +650,14 @@ fi
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=misc 2>/dev/null || true
 systemctl daemon-reload 2>/dev/null || true
+# Update inherited power saving without reactivating the link carrying the OTA.
+nmcli general reload conf 2>/dev/null || true
+wifi_uuid=$(nmcli -g GENERAL.CON-UUID device show wlan0 2>/dev/null || true)
+if [[ -n "$wifi_uuid" ]]; then
+    case $(nmcli -g 802-11-wireless.powersave connection show uuid "$wifi_uuid" 2>/dev/null || true) in
+        default|0) iw dev wlan0 set power_save off 2>/dev/null || true ;;
+    esac
+fi
 # "enable --now" reloads systemd (~1 s each) even when the unit is already on.
 for _unit in seatd earlyoom; do
     [[ -f /lib/systemd/system/$_unit.service || -f /usr/lib/systemd/system/$_unit.service ]] || continue

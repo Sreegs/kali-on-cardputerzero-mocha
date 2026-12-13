@@ -669,7 +669,14 @@ install -m 644 rootfs-overlay/etc/NetworkManager/conf.d/25-cz-privacy.conf /etc/
 sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
 [[ -x /usr/bin/ping ]] && command -v setcap >/dev/null 2>&1 && setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || true
 systemctl restart systemd-journald.service 2>/dev/null || true
-iw dev wlan0 set power_save on 2>/dev/null || true
+# Apply the new default only to an inherited profile. Keep explicit choices intact.
+nmcli general reload conf 2>/dev/null || true
+wifi_uuid=\$(nmcli -g GENERAL.CON-UUID device show wlan0 2>/dev/null || true)
+if [[ -n "\$wifi_uuid" ]]; then
+    case \$(nmcli -g 802-11-wireless.powersave connection show uuid "\$wifi_uuid" 2>/dev/null || true) in
+        default|0) iw dev wlan0 set power_save off 2>/dev/null || true ;;
+    esac
+fi
 
 # Boot config.txt DVFS & ACT LED tuning (preserves user's cz-cap-uart ON/OFF choice!)
 install -d -m 755 /etc/default

@@ -27,7 +27,8 @@ cz-badusb --menu
 
 ## Wireless, Monitor Mode & Kali Toolsets
 
-- **Onboard `wlan0` (2.4 GHz)**: join networks from `Idle -> [4] WiFi` (including **`Scan Wi-Fi QR code`** via the 30 FPS `IMX219` camera viewfinder and **`Share Wi-Fi QR`** for saved profiles), `nmtui`, or `nmcli dev wifi connect "<SSID>" password "<PASS>"`.
+- **Wi-Fi (`wlan0`, 2.4 GHz)** — Press **[4] WiFi** on the home screen. Choose a network or scan a Wi-Fi QR code. Open a connected or saved network to share its QR code or change its settings. In a terminal, use `nmtui` or `nmcli`.
+  - **Power Saving** is off by default. Turn it on to conserve battery.
 - **External USB Wi-Fi Monitor/Injection (`wlan1`)**: plug a supported adapter (`RTL8812AU`/`RTL8821AU` via [`rtl8812au`](https://github.com/aircrack-ng/rtl8812au) `88XXau.ko`, `MT7612U`, `AR9271`) into USB-A and open `Wi-Fi Recon` or run `sudo monstart` / `sudo wifite` / `sudo monstop`.
 - **Kali Metapackages (`cz-kali-pkgs`)**:
   ```bash

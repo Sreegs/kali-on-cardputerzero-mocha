@@ -34,11 +34,11 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 
 The battery is rated at 1,750 mAh. The numbers below come from the battery gauge (`bq27220`) on a CardputerZero with v0.9.0, on battery at about 4.05 V. Wi-Fi was connected, with no HDMI, USB devices, or Cap module. Each state ran for 15 s to settle, then the gauge was read once per second for 45 s. The runtime is the full charge that the gauge reported (1,685 mAh on this unit) divided by the draw.
 
-Default settings:
+**Test settings**
 
 - `LCD Backlight`: 60%.
 - `LCD Timeout`: 120 s. The backlight turns off after 2 minutes with no key press.
-- Wi-Fi power save: on.
+- Wi-Fi Power Saving was on. It now defaults to off.
 - CPU: `ondemand` governor, 600 to 1000 MHz. The CPU stays at 600 MHz when idle.
 - Kali Desktop and VNC: off.
 
