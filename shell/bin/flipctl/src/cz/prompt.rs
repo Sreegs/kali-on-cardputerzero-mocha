@@ -7,6 +7,24 @@ use flipper_ui::{
     wifi::{self, ip},
 };
 
+/// Why the login password is asked for.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Purpose {
+    /// To open a sealed lock.
+    Unlock,
+    /// To turn the password lock on: whoever does so shows they know it.
+    Confirm,
+    /// To change it: the current one first.
+    Change,
+    /// Before a change that rests on it, such as sudo asking for it: whoever makes
+    /// the change shows they know it.
+    Apply,
+}
+
+/// The fewest characters a new login password may have: what `passwd` asks of a
+/// user (pam_unix `obscure`).
+pub const MIN_PASSWORD: usize = 6;
+
 #[derive(Clone, Copy)]
 pub enum Kind {
     Ip(ip::Field, ip::Version),
@@ -20,10 +38,16 @@ pub enum Kind {
     /// The login password, for a sealed lock or to turn one on. Over nothing, so a
     /// locked device shows no status, address or menu around it.
     Unlock {
-        confirm: bool,
+        purpose: Purpose,
         retry: bool,
         wait: u64,
         checking: bool,
+    },
+    /// A new login password, typed twice. `note` says why the field was emptied,
+    /// until it is typed into.
+    NewPassword {
+        again: bool,
+        note: Option<&'static str>,
     },
     Pin,
     Text,
@@ -58,7 +82,14 @@ impl Reveal {
 
 impl Kind {
     pub fn secret(self) -> bool {
-        matches!(self, Self::Password { .. } | Self::Pin | Self::Admin { .. } | Self::Unlock { .. })
+        matches!(
+            self,
+            Self::Password { .. }
+                | Self::Pin
+                | Self::Admin { .. }
+                | Self::Unlock { .. }
+                | Self::NewPassword { .. }
+        )
     }
 
     /// Enter has to wait, with nothing wrong with the text: see `busy` in
@@ -82,7 +113,14 @@ impl Kind {
             Self::Unlock { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
                 "Password too long."
             }
-            Self::Admin { .. } | Self::Unlock { .. } | Self::Text => "",
+            Self::NewPassword { .. } if text.is_empty() => "Enter a password.",
+            Self::NewPassword { .. } if text.chars().count() < MIN_PASSWORD => {
+                "Use 6 or more characters."
+            }
+            Self::NewPassword { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
+                "Password too long."
+            }
+            Self::Admin { .. } | Self::Unlock { .. } | Self::NewPassword { .. } | Self::Text => "",
         }
     }
 
@@ -108,7 +146,7 @@ impl Kind {
                 };
                 (Screen::Menu, action.labels().1, "Password", hint.into())
             }
-            Self::Unlock { confirm, retry, wait, checking } => {
+            Self::Unlock { purpose, retry, wait, checking } => {
                 // `retry` holds only until the text is edited: the field keeps a
                 // wrong answer so one mistyped key can be put right.
                 let hint = if checking {
@@ -117,12 +155,30 @@ impl Kind {
                     format!("Too many tries. Wait {wait} s.")
                 } else if retry {
                     "Incorrect password. Try again.".into()
-                } else if confirm {
-                    "Confirm your login password.".into()
                 } else {
-                    "Enter your login password.".into()
+                    match purpose {
+                        Purpose::Unlock => "Enter your login password.",
+                        Purpose::Confirm => "Confirm your login password.",
+                        Purpose::Change => "Enter your current password.",
+                        Purpose::Apply => "Confirm your login password.",
+                    }
+                    .into()
                 };
-                (Screen::Detail, if confirm { "Turn On" } else { "Unlock" }, "Password", hint)
+                let verb = match purpose {
+                    Purpose::Unlock => "Unlock",
+                    Purpose::Confirm => "Turn On",
+                    Purpose::Change => "Next",
+                    Purpose::Apply => "Apply",
+                };
+                (Screen::Detail, verb, "Password", hint)
+            }
+            Self::NewPassword { again, note } => {
+                let hint = note.unwrap_or(if again {
+                    "Type it again to make sure."
+                } else {
+                    "Use 6 or more characters."
+                });
+                (Screen::Detail, if again { "Change" } else { "Next" }, "New password", hint.into())
             }
             Self::Pin => {
                 let hint = if count == 0 {

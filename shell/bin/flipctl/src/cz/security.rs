@@ -1,9 +1,11 @@
-//! Security: how a locked device unlocks, when it locks by itself, and a read-only
-//! look at what this device leaves open.
+//! Security: how a locked device unlocks, when it locks by itself, what this device
+//! leaves open, and the changes that close some of it (the login password, SSH).
 //!
 //! The lock settings are read on every turn of the loop, so they live in memory and
 //! are written through to the user's prefs. The status checks start programs and
 //! one of them costs a password check, so they run on a thread and are kept a while.
+//! The changes run as root through `cz-harden`, on a thread, with sudo asking for
+//! the password on the panel when it needs one.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -134,7 +136,7 @@ pub fn lock_at_boot_status() -> String {
 // ── The password ────────────────────────────────────────────────────────────
 
 /// The login name of the user this runs as, from /etc/passwd.
-fn user_name() -> Option<String> {
+pub fn user_name() -> Option<String> {
     // SAFETY: getuid cannot fail and touches no memory of ours.
     let uid = unsafe { libc::getuid() }.to_string();
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
@@ -253,6 +255,7 @@ pub fn note_right() {
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Ssh {
+    /// Stopped, also at boot.
     Off,
     /// Running, and it takes passwords.
     Password,
@@ -275,7 +278,15 @@ pub enum Item {
     Sudo,
     Ssh,
     WebKvm,
-    Usb,
+}
+
+/// Summary shown on each submenu row at the top level of `Settings -> Security`.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Summary {
+    Lock,
+    Access,
+    Ports,
+    Harden,
 }
 
 /// How long a look is good for. Each one is a failed login in the auth log once the
@@ -286,14 +297,25 @@ struct Held {
     audit: Option<Audit>,
     at: Option<Instant>,
     running: bool,
+    /// Counts changes: a look that began before the last one is thrown away.
+    changes: u64,
 }
 
-static AUDIT: Mutex<Held> = Mutex::new(Held { audit: None, at: None, running: false });
+static AUDIT: Mutex<Held> = Mutex::new(Held { audit: None, at: None, running: false, changes: 0 });
 static AUDIT_DONE: AtomicU64 = AtomicU64::new(0);
 
 /// Counts finished looks, so the menu can be drawn again when one comes in.
 pub fn audit_generation() -> u64 {
     AUDIT_DONE.load(Ordering::Relaxed)
+}
+
+/// Look again on the next ask: something was just changed. Until then nothing is
+/// known, so nothing is shown or picked against the state from before the change.
+pub fn audit_again() {
+    let mut held = AUDIT.lock().unwrap_or_else(|e| e.into_inner());
+    held.audit = None;
+    held.at = None;
+    held.changes += 1;
 }
 
 /// The last look, and a new one started on a thread when that one is old.
@@ -302,11 +324,16 @@ pub fn audit() -> Option<Audit> {
     let stale = held.at.is_none_or(|at| at.elapsed() >= AUDIT_FRESH);
     if stale && !held.running {
         held.running = true;
-        std::thread::spawn(|| {
+        let since = held.changes;
+        std::thread::spawn(move || {
             let found = look();
             let mut held = AUDIT.lock().unwrap_or_else(|e| e.into_inner());
-            held.audit = Some(found);
-            held.at = Some(Instant::now());
+            // Begun before a change: what it found may be gone. The next ask looks
+            // again.
+            if held.changes == since {
+                held.audit = Some(found);
+                held.at = Some(Instant::now());
+            }
             held.running = false;
             AUDIT_DONE.fetch_add(1, Ordering::Relaxed);
         });
@@ -319,8 +346,9 @@ fn look() -> Audit {
     let default_password =
         Some(user_name().as_deref() == Some("kali") && check_password(&mut kali));
     // Exactly the question: may this user run anything as root without a password.
+    // `-k`: an answer sudo still holds from a terminal does not count.
     let sudo_open = Command::new("/usr/bin/sudo")
-        .args(["-n", "--", "/usr/bin/true"])
+        .args(["-n", "-k", "--", "/usr/bin/true"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -412,6 +440,312 @@ fn include_paths(pattern: &str) -> Vec<std::path::PathBuf> {
     found
 }
 
+// ── Changes ──────────────────────────────────────────────────────────────────
+
+/// The helper that makes the changes, as root.
+const HARDEN: &str = "/usr/bin/cz-harden";
+
+/// A change running on its thread: what to say when it worked, or why it did not.
+pub type Job = std::sync::mpsc::Receiver<Result<&'static str, Refused>>;
+
+/// Why a change did not go through: a heading that says what that left, and the
+/// reason.
+#[derive(Debug)]
+pub struct Refused {
+    pub heading: &'static str,
+    pub why: String,
+}
+
+/// What most refusals leave: the helper checks before it changes anything.
+const UNCHANGED: &str = "Nothing was changed.";
+
+fn spawn_job(
+    action: flipper_ui::admin::Action,
+    args: &'static [&'static str],
+    feed: flipper_ui::admin::Feed,
+    done: &'static str,
+    heading: &'static str,
+    then: fn(),
+) -> Job {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut last = String::new();
+        let result = flipper_ui::admin::run_fed(action, args, feed, |line| last = line);
+        if result.is_ok() {
+            then();
+        }
+        // The helper's own words name what was wrong; sudo's are already put plainly.
+        let result = result.map(|()| done).map_err(|why| Refused {
+            heading,
+            why: last.strip_prefix("cz-harden: ").map_or(why, sentence),
+        });
+        audit_again();
+        let _ = tx.send(result);
+    });
+    rx
+}
+
+/// `text` with a capital and a full stop, as the panel's messages are.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut out: String = chars.next().into_iter().flat_map(char::to_uppercase).collect();
+    out.push_str(chars.as_str());
+    if !out.ends_with('.') {
+        out.push('.');
+    }
+    out
+}
+
+/// Set a new login password. `current` is the one checked on the panel: sudo gets
+/// it, when it asks, so it is not typed twice.
+pub fn change_password(
+    current: flipper_ui::admin::Zeroizing<String>,
+    new: flipper_ui::admin::Zeroizing<String>,
+) -> Job {
+    let line = stdin_line(&new);
+    drop(new);
+    let feed = flipper_ui::admin::Feed { answer: Some(current), stdin: Some(line) };
+    spawn_job(
+        flipper_ui::admin::Action::Password,
+        &[HARDEN, "password"],
+        feed,
+        "Password changed.",
+        UNCHANGED,
+        || {},
+    )
+}
+
+/// Change how SSH logs in. Keys only is refused by the helper when no key is there.
+pub fn set_ssh(to: Ssh) -> Job {
+    let (args, done): (&'static [&'static str], _) = match to {
+        Ssh::Keys => (&[HARDEN, "ssh", "keys"], "SSH takes keys only."),
+        Ssh::Password => (&[HARDEN, "ssh", "password"], "SSH takes passwords too."),
+        Ssh::Off => (&[HARDEN, "ssh", "off"], "SSH is off."),
+    };
+    let feed = flipper_ui::admin::Feed::default();
+    spawn_job(flipper_ui::admin::Action::Ssh, args, feed, done, UNCHANGED, || {})
+}
+
+/// Whether sudo asks for the login password. `password` is the one just confirmed
+/// on the panel, for sudo when it already asks; with none, sudo asks on the panel.
+pub fn set_sudo(ask: bool, password: Option<flipper_ui::admin::Zeroizing<String>>) -> Job {
+    let (args, done): (&'static [&'static str], _) = if ask {
+        (&[HARDEN, "sudo", "ask"], "sudo asks for the password.")
+    } else {
+        (&[HARDEN, "sudo", "open"], "sudo needs no password.")
+    };
+    let feed = flipper_ui::admin::Feed { answer: password, stdin: None };
+    spawn_job(flipper_ui::admin::Action::Sudo, args, feed, done, UNCHANGED, || {})
+}
+
+/// What the Harden preset will do on this device, as found now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// The password is still the image's own: a new one is set first.
+    pub new_password: bool,
+    /// The lock does not yet ask for the password, or not at boot.
+    pub lock: bool,
+    /// The device does not lock by itself when unused: after 5 minutes, then.
+    pub auto_lock: bool,
+    /// sudo needs no password now.
+    pub sudo: bool,
+    /// The keys SSH will take, when it goes to keys only; empty when there are
+    /// none, and SSH stays as it is.
+    pub keys: Vec<String>,
+    /// SSH takes passwords now.
+    pub ssh: bool,
+}
+
+impl Plan {
+    /// Nothing left to do.
+    pub fn done(&self) -> bool {
+        !self.new_password
+            && !self.lock
+            && !self.auto_lock
+            && !self.sudo
+            && !(self.ssh && !self.keys.is_empty())
+    }
+}
+
+/// How long unused before the lock, once hardened, when no time is set.
+const HARDEN_AUTO_LOCK: u32 = 300;
+
+/// The look at the device, waited for up to 20 s; all unknown when it takes longer.
+/// Blocking: for [`plan`] and [`undo_plan`], which run on a thread.
+fn audit_waiting() -> Audit {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(found) = audit() {
+            return found;
+        }
+        if Instant::now() >= deadline {
+            return Audit::default();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A new password as the helper reads it on stdin: one line, kept zeroized.
+fn stdin_line(password: &str) -> flipper_ui::admin::Zeroizing<Vec<u8>> {
+    let mut line = flipper_ui::admin::Zeroizing::new(Vec::with_capacity(password.len() + 1));
+    line.extend_from_slice(password.as_bytes());
+    line.push(b'\n');
+    line
+}
+
+/// The Harden preset as it stands. Blocking: it waits for the look at the device,
+/// and asks the helper for the keys, so callers run it on a thread.
+pub fn plan() -> Plan {
+    // Unknown counts as not hardened yet.
+    let audit = audit_waiting();
+    let settings = settings();
+    Plan {
+        new_password: audit.default_password != Some(false),
+        lock: settings.unlock != Unlock::Password || !settings.at_boot,
+        auto_lock: settings.auto_lock == 0,
+        sudo: audit.sudo_open != Some(false),
+        keys: ssh_keys().unwrap_or_default(),
+        ssh: audit.ssh == Some(Ssh::Password),
+    }
+}
+
+/// What Undo Harden will put back to the image defaults, as found now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Undo {
+    /// The password is not `kali`.
+    pub password: bool,
+    /// The lock asks for the password, locks at boot, or locks when unused.
+    pub lock: bool,
+    /// sudo asks for the password.
+    pub sudo: bool,
+    /// SSH is off, or takes keys only.
+    pub ssh: bool,
+}
+
+impl Undo {
+    /// Everything is as the image has it.
+    pub fn done(&self) -> bool {
+        !self.password && !self.lock && !self.sudo && !self.ssh
+    }
+}
+
+/// Undo Harden as it stands. Blocking, as [`plan`] is.
+pub fn undo_plan() -> Undo {
+    let audit = audit_waiting();
+    let settings = settings();
+    // Unknown counts as changed: putting it back does no harm.
+    Undo {
+        password: audit.default_password != Some(true),
+        lock: settings.unlock != Unlock::Keys || settings.at_boot || settings.auto_lock != 0,
+        sudo: audit.sudo_open != Some(true),
+        ssh: audit.ssh != Some(Ssh::Password),
+    }
+}
+
+/// Undo Harden: the image defaults again, for testing. SSH on with passwords, the
+/// password `kali`, sudo with no password, and the lock as it was: Tab or Enter
+/// unlocks, not at boot, never when unused. `password` is the one just confirmed on
+/// the panel, for sudo when it asks.
+pub fn undo(password: Option<flipper_ui::admin::Zeroizing<String>>) -> Job {
+    let feed = flipper_ui::admin::Feed { answer: password, stdin: None };
+    // The helper stops at the first step that fails, and the steps before it stay.
+    spawn_job(
+        flipper_ui::admin::Action::Harden,
+        &[HARDEN, "undo"],
+        feed,
+        "Settings back to default.",
+        "Undo stopped.",
+        || {
+            change(|s| {
+                s.unlock = Unlock::Keys;
+                s.at_boot = false;
+                s.auto_lock = 0;
+            });
+            eprintln!("lock           back to default: keys, not at boot, no auto-lock");
+        },
+    )
+}
+
+/// A change of password, as typed: the current one and the new one.
+pub struct Change {
+    pub current: flipper_ui::admin::Zeroizing<String>,
+    pub new: flipper_ui::admin::Zeroizing<String>,
+}
+
+/// The Harden preset: sudo asks, SSH takes keys only when a key is there, and the
+/// lock asks for the password, at boot and after 5 minutes unused when no time is
+/// set. With `new_password`, that is set first; otherwise `password` is the
+/// one just confirmed on the panel.
+pub fn harden(
+    new_password: Option<Change>,
+    password: Option<flipper_ui::admin::Zeroizing<String>>,
+) -> Job {
+    let (args, feed): (&'static [&'static str], _) = match new_password {
+        Some(change) => {
+            let line = stdin_line(&change.new);
+            let feed = flipper_ui::admin::Feed { answer: Some(change.current), stdin: Some(line) };
+            (&[HARDEN, "harden", "password"], feed)
+        }
+        None => (&[HARDEN, "harden"], flipper_ui::admin::Feed { answer: password, stdin: None }),
+    };
+    // The helper stops at the first step that fails, and the steps before it stay.
+    spawn_job(
+        flipper_ui::admin::Action::Harden,
+        args,
+        feed,
+        "Device hardened.",
+        "Hardening stopped.",
+        || {
+            change(|s| {
+                s.unlock = Unlock::Password;
+                s.at_boot = true;
+                if s.auto_lock == 0 {
+                    s.auto_lock = HARDEN_AUTO_LOCK;
+                }
+            });
+            eprintln!("lock           hardened: password, at boot, auto-lock");
+        },
+    )
+}
+
+/// The SSH keys that can log in as this user, by name: what the helper accepts for
+/// keys only. Blocking: it runs the helper, so callers run it on a thread. None when there is no key at all; why not, when sshd would ignore them.
+pub fn ssh_keys() -> Result<Vec<String>, String> {
+    let user = user_name().ok_or("No name for this user.")?;
+    let out = Command::new(HARDEN)
+        .args(["ssh-keys", &user])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Cannot start cz-harden: {e}"))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        if why.contains("no SSH key for") || why.contains("no usable SSH key") {
+            return Ok(Vec::new());
+        }
+        let why = why.lines().last().unwrap_or("No SSH key found.");
+        return Err(sentence(why.strip_prefix("cz-harden: ").unwrap_or(why)));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().filter_map(key_name).collect())
+}
+
+/// A key's name from a line of `ssh-keygen -l`: `256 SHA256:… comment (ED25519)`.
+/// Its comment, or the start of its fingerprint when it has none.
+fn key_name(line: &str) -> Option<String> {
+    let mut words = line.split_whitespace();
+    let _bits = words.next()?;
+    let print = words.next()?;
+    let rest: Vec<&str> = words.collect();
+    let comment = match rest.split_last() {
+        Some((kind, comment)) if kind.starts_with('(') => comment.join(" "),
+        _ => rest.join(" "),
+    };
+    Some(if comment.is_empty() || comment == "no comment" {
+        print.chars().take(19).collect()
+    } else {
+        comment
+    })
+}
+
 /// What a status row says.
 pub fn item_status(item: Item) -> String {
     use flipper_ui::leds::cz;
@@ -441,11 +775,91 @@ pub fn item_status(item: Item) -> String {
             "OFF" | "OFF (Stealth)" => "OFF".into(),
             mode => format!("{} + PIN", super::menus::kvm_summary(mode)),
         },
-        Item::Usb => match cz::usb_gadget_mode() {
-            "off" => "OFF".into(),
-            "mtp" => "MTP + serial".into(),
-            mode => mode.to_uppercase(),
-        },
+    }
+}
+
+fn lock_summary_of(s: Settings) -> String {
+    let mode = match s.unlock {
+        Unlock::Password => "Password",
+        Unlock::Keys if s.auto_lock == 0 && !s.at_boot => return "TAB or ENTER".into(),
+        Unlock::Keys => "Keys",
+    };
+    match (s.auto_lock, s.at_boot) {
+        (0, false) => mode.into(),
+        (0, true) => format!("{mode}, boot"),
+        (secs, _) if secs % 60 == 0 => format!("{mode}, {}m", secs / 60),
+        (secs, _) => format!("{mode}, {secs}s"),
+    }
+}
+
+fn access_summary_of(audit: Option<Audit>) -> String {
+    let Some(a) = audit else { return "Checking".into() };
+    if a.default_password == Some(true) {
+        return "Default password".into();
+    }
+    if a.sudo_open == Some(true) {
+        return "sudo open".into();
+    }
+    if a.ssh == Some(Ssh::Password) {
+        return "SSH password".into();
+    }
+    if a.default_password == Some(false)
+        && a.sudo_open == Some(false)
+        && matches!(a.ssh, Some(Ssh::Keys | Ssh::Off))
+    {
+        return "Hardened".into();
+    }
+    "Checking".into()
+}
+
+fn ports_summary_of(stealth: bool, kvm_on: bool, usb_on: bool) -> String {
+    match (stealth, kvm_on, usb_on) {
+        (true, false, false) => "Stealth".into(),
+        (true, true, false) => "Stealth, KVM".into(),
+        (true, false, true) => "Stealth, USB".into(),
+        (true, true, true) => "Stealth, KVM+USB".into(),
+        (false, false, false) => "All OFF".into(),
+        (false, true, false) => "Web KVM".into(),
+        (false, false, true) => "USB on".into(),
+        (false, true, true) => "Web KVM + USB".into(),
+    }
+}
+
+fn harden_summary_of(s: Settings, audit: Option<Audit>) -> String {
+    let Some(a) = audit else { return "Checking".into() };
+    let is_default = a.default_password == Some(true)
+        && s.unlock == Unlock::Keys
+        && !s.at_boot
+        && s.auto_lock == 0
+        && a.sudo_open == Some(true)
+        && a.ssh == Some(Ssh::Password);
+    if is_default {
+        return "Default".into();
+    }
+    let is_hardened = a.default_password == Some(false)
+        && s.unlock == Unlock::Password
+        && s.at_boot
+        && s.auto_lock > 0
+        && a.sudo_open == Some(false)
+        && matches!(a.ssh, Some(Ssh::Keys | Ssh::Off));
+    if is_hardened {
+        return "Hardened".into();
+    }
+    "Custom".into()
+}
+
+/// What a top-level category row in `Settings -> Security` shows at a glance.
+pub fn summary_status(summary: Summary) -> String {
+    use flipper_ui::leds::cz;
+    match summary {
+        Summary::Lock => lock_summary_of(settings()),
+        Summary::Access => access_summary_of(audit()),
+        Summary::Ports => {
+            let kvm_on = !matches!(cz::web_kvm_status(), "OFF" | "OFF (Stealth)");
+            let usb_on = cz::usb_gadget_mode() != "off";
+            ports_summary_of(cz::stealth_enabled(), kvm_on, usb_on)
+        }
+        Summary::Harden => harden_summary_of(settings(), audit()),
     }
 }
 
@@ -520,11 +934,95 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_named_by_its_comment_or_else_its_fingerprint() {
+        let named = "256 SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg me@laptop (ED25519)"; // not-a-panel-dimension
+        assert_eq!(key_name(named).as_deref(), Some("me@laptop"));
+        let spaced = "3072 SHA256:xyz my work key (RSA)";
+        assert_eq!(key_name(spaced).as_deref(), Some("my work key"));
+        let bare = "256 SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz no comment (ED25519)"; // not-a-panel-dimension
+        assert_eq!(key_name(bare).as_deref(), Some("SHA256:AbCdEfGhIjKl"));
+        assert_eq!(key_name(""), None);
+    }
+
+    #[test]
+    fn harden_is_done_when_ssh_without_a_key_is_all_that_is_left() {
+        let hardened = Plan {
+            new_password: false,
+            lock: false,
+            auto_lock: false,
+            sudo: false,
+            keys: vec![],
+            ssh: true,
+        };
+        assert!(hardened.done(), "SSH stays as it is without a key");
+        let key = Plan { keys: vec!["laptop".into()], ..hardened.clone() };
+        assert!(!key.done(), "a key is there: SSH goes to keys only");
+        assert!(!Plan { sudo: true, ..hardened.clone() }.done());
+        assert!(!Plan { new_password: true, ..hardened.clone() }.done());
+        assert!(!Plan { auto_lock: true, ..hardened.clone() }.done());
+        assert!(!Plan { lock: true, ..hardened }.done());
+    }
+
+    #[test]
+    fn undo_is_done_only_when_everything_is_the_default() {
+        let default = Undo { password: false, lock: false, sudo: false, ssh: false };
+        assert!(default.done());
+        assert!(!Undo { password: true, ..default.clone() }.done());
+        assert!(!Undo { lock: true, ..default.clone() }.done());
+        assert!(!Undo { sudo: true, ..default.clone() }.done());
+        assert!(!Undo { ssh: true, ..default }.done());
+    }
+
+    #[test]
+    fn helper_messages_read_as_sentences() {
+        assert_eq!(sentence("no usable SSH key"), "No usable SSH key.");
+        assert_eq!(sentence("done."), "Done.");
+    }
+
+    #[test]
     fn an_empty_or_oversize_password_is_never_checked() {
         let mut empty = String::new();
         assert!(!check_password(&mut empty));
         let mut long = "x".repeat(flipper_ui::admin::MAX_PASSWORD + 1);
         assert!(!check_password(&mut long));
         assert!(long.is_empty(), "cleared after the check");
+    }
+
+    #[test]
+    fn category_summaries_describe_lock_access_ports_and_hardening() {
+        let def_s = Settings { unlock: Unlock::Keys, auto_lock: 0, at_boot: false };
+        let hard_s = Settings { unlock: Unlock::Password, auto_lock: 300, at_boot: true };
+        assert_eq!(lock_summary_of(def_s), "TAB or ENTER");
+        assert_eq!(lock_summary_of(Settings { at_boot: true, ..def_s }), "Keys, boot");
+        assert_eq!(lock_summary_of(hard_s), "Password, 5m");
+
+        let def_a =
+            Audit { default_password: Some(true), sudo_open: Some(true), ssh: Some(Ssh::Password) };
+        let hard_a =
+            Audit { default_password: Some(false), sudo_open: Some(false), ssh: Some(Ssh::Keys) };
+        assert_eq!(access_summary_of(None), "Checking");
+        assert_eq!(access_summary_of(Some(def_a)), "Default password");
+        assert_eq!(
+            access_summary_of(Some(Audit { default_password: Some(false), ..def_a })),
+            "sudo open"
+        );
+        assert_eq!(
+            access_summary_of(Some(Audit {
+                default_password: Some(false),
+                sudo_open: Some(false),
+                ssh: Some(Ssh::Password),
+            })),
+            "SSH password"
+        );
+        assert_eq!(access_summary_of(Some(hard_a)), "Hardened");
+
+        assert_eq!(ports_summary_of(false, false, false), "All OFF");
+        assert_eq!(ports_summary_of(false, true, true), "Web KVM + USB");
+        assert_eq!(ports_summary_of(true, false, true), "Stealth, USB");
+
+        assert_eq!(harden_summary_of(def_s, None), "Checking");
+        assert_eq!(harden_summary_of(def_s, Some(def_a)), "Default");
+        assert_eq!(harden_summary_of(hard_s, Some(hard_a)), "Hardened");
+        assert_eq!(harden_summary_of(hard_s, Some(def_a)), "Custom");
     }
 }

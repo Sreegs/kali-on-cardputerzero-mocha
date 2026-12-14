@@ -3761,7 +3761,11 @@ fn png(
             "web-kvm" | "kvm-pin" | "kvm-pin-edit" | "kvm-https" => &demo::WEB_KVM,
             "packages" => &demo::PACKAGES,
             "settings" => &demo::SETTINGS,
-            "security" | "security-drop" => &demo::SECURITY,
+            "security" => &demo::SECURITY,
+            "security-lock" | "security-drop" => &demo::SECURITY_LOCK,
+            "security-access" | "security-access-drop" => &demo::SECURITY_ACCESS,
+            "security-ports" => &demo::SECURITY_PORTS,
+            "security-harden" => &demo::SECURITY_HARDEN,
             "idle" => {
                 screen.set_screen(Screen::Idle);
                 &demo::MAIN
@@ -3779,11 +3783,11 @@ fn png(
             screen.set_menu_buttons(demo::labels(&demo::menu_buttons(menu, at)));
             screen.set_screen(Screen::Menu);
             // The selected row's dropdown, open.
-            if name == "security-drop" {
+            if matches!(name, "security-drop" | "security-access-drop") {
                 let row = &demo::rows(menu)[at.max(0) as usize];
                 if let Some(choice) = demo::dropdown_of(&row.act) {
                     let open = cz::dropdown::Open::new(choice, at as usize);
-                    cz::dropdown::show(&screen, Some(&open));
+                    cz::dropdown::show(&screen, open.as_ref());
                 }
             }
         }
@@ -3978,13 +3982,14 @@ fn png(
         screen.set_screen(Screen::TextInput);
     }
     // The password prompt of a sealed lock: `unlock`, `unlock-wrong`, `unlock-wait`,
-    // and `lock-confirm` for turning the password lock on.
+    // `lock-confirm` for turning the password lock on, and `password-current`,
+    // `password-new`, `password-short` and `password-again` for changing it.
     if let Some(name) = which.as_deref().filter(|n| n.starts_with("unlock") || *n == "lock-confirm")
     {
-        use cz::prompt::{Kind, Reveal};
+        use cz::prompt::{Kind, Purpose, Reveal};
         let confirm = name == "lock-confirm";
         let kind = Kind::Unlock {
-            confirm,
+            purpose: if confirm { Purpose::Confirm } else { Purpose::Unlock },
             retry: name == "unlock-wrong",
             wait: if name == "unlock-wait" { 60 } else { 0 },
             checking: name == "unlock-checking",
@@ -3992,6 +3997,31 @@ fn png(
         let title = if confirm { "Password lock" } else { "Device locked" };
         // A wrong answer stays in the field, so every state but the first has text.
         let value = "kalikali";
+        let input = flipper_ui::keyboard::TextInput::draft(title, value);
+        kind.apply(&screen, &input, Reveal::Masked, true);
+        screen.set_screen(Screen::TextInput);
+    }
+    if let Some(name) = which.as_deref().filter(|n| n.starts_with("password-")) {
+        use cz::prompt::{Kind, Purpose, Reveal};
+        let (kind, title, value) = match name {
+            "password-current" => (
+                Kind::Unlock { purpose: Purpose::Change, retry: false, wait: 0, checking: false },
+                "Login password",
+                "kali",
+            ),
+            "password-short" => {
+                (Kind::NewPassword { again: false, note: None }, "New password", "kal")
+            }
+            "password-again" => {
+                (Kind::NewPassword { again: true, note: None }, "New password again", "new-pass1")
+            }
+            "password-mismatch" => (
+                Kind::NewPassword { again: false, note: Some("They did not match. Try again.") },
+                "New password",
+                "",
+            ),
+            _ => (Kind::NewPassword { again: false, note: None }, "New password", "new-pass1"),
+        };
         let input = flipper_ui::keyboard::TextInput::draft(title, value);
         kind.apply(&screen, &input, Reveal::Masked, true);
         screen.set_screen(Screen::TextInput);
@@ -4407,6 +4437,157 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         InstallEditor(usize),
         /// Install `packages::PACKAGES[i]` in a terminal.
         InstallPackage(usize),
+        /// Settings > Security > SSH: keys only, once the keys are seen.
+        SshKeysOnly,
+        /// Settings > Security > sudo: asks for the password, once that is confirmed.
+        SudoAsk,
+        /// Settings > Security > Harden: the preset; a new password first when true.
+        Harden(bool),
+        /// Settings > Security > Undo Harden.
+        UndoHarden,
+    }
+    /// A change that rests on the login password: it waits for the password to be
+    /// confirmed on the panel.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Confirmed {
+        SudoAsk,
+        Harden,
+        UndoHarden,
+    }
+    /// Cut to the dialog's width, in its own font.
+    fn dialog_fit(text: String) -> String {
+        use flipper_ui::font::TITLE;
+        let budget = DIALOG_TEXT_W as u16;
+        if TITLE.text_width(&text) <= budget {
+            return text;
+        }
+        let mut out = String::new();
+        for c in text.chars() {
+            if TITLE.text_width(&format!("{out}{c}..")) > budget {
+                break;
+            }
+            out.push(c);
+        }
+        out + ".."
+    }
+    /// Before the Harden preset: what it will do here, or that nothing is left.
+    fn harden_dialog(plan: &cz::security::Plan) -> Dialog {
+        if plan.done() {
+            let lines = vec!["Nothing left to harden.".to_string()];
+            return Dialog { lines, left: "Back", right: "", act: DialogAct::None };
+        }
+        // A heading and three lines fill the dialog: the new password goes in the
+        // heading.
+        let heading =
+            if plan.new_password { "New password, then harden?" } else { "Harden this device?" };
+        let mut lines = vec![heading.to_string()];
+        lines.push(
+            match (plan.lock, plan.sudo) {
+                (true, true) => "Lock and sudo ask for the password.",
+                (true, false) => "The lock asks for the password.",
+                (false, true) => "sudo asks for the password.",
+                (false, false) => "",
+            }
+            .into(),
+        );
+        if plan.auto_lock {
+            lines.push("Lock after 5 minutes unused.".into());
+        }
+        if plan.ssh {
+            lines.push(match plan.keys.as_slice() {
+                [] => "SSH: no key, so it stays as it is.".into(),
+                [key] => dialog_fit(format!("SSH: keys only ({key})")),
+                keys => format!("SSH: keys only ({} keys)", keys.len()),
+            });
+        }
+        lines.retain(|l| !l.is_empty());
+        let right = if plan.new_password { "Next" } else { "Apply" };
+        Dialog { lines, left: "Cancel", right, act: DialogAct::Harden(plan.new_password) }
+    }
+    /// Before Undo Harden: what goes back to the image defaults, or that all is.
+    fn undo_dialog(undo: &cz::security::Undo) -> Dialog {
+        if undo.done() {
+            let lines = vec!["All settings are the defaults.".to_string()];
+            return Dialog { lines, left: "Back", right: "", act: DialogAct::None };
+        }
+        let mut lines = vec!["Back to the defaults?".to_string()];
+        if undo.password {
+            lines.push("Login password back to kali.".into());
+        }
+        lines.push(
+            match (undo.lock, undo.sudo) {
+                (true, true) => "Lock and sudo stop asking.",
+                (true, false) => "The lock stops asking.",
+                (false, true) => "sudo stops asking.",
+                (false, false) => "",
+            }
+            .into(),
+        );
+        if undo.ssh {
+            lines.push("SSH on, with password login.".into());
+        }
+        lines.retain(|l| !l.is_empty());
+        Dialog { lines, left: "Cancel", right: "Apply", act: DialogAct::UndoHarden }
+    }
+    /// A security change asked for while another one still runs: one at a time, so
+    /// none is lost, and nothing is typed for nothing.
+    fn busy_dialog() -> Dialog {
+        let lines = vec![
+            "A security change is running.".to_string(),
+            "Try again when it is done.".to_string(),
+        ];
+        Dialog { lines, left: "Back", right: "", act: DialogAct::None }
+    }
+    /// Before sudo asks for the password: what that changes, or why not yet.
+    fn sudo_ask_dialog(default_password: bool) -> Dialog {
+        if default_password {
+            let lines = vec![
+                "Change the login password first.".to_string(),
+                "Everyone knows the default one.".to_string(),
+            ];
+            return Dialog { lines, left: "Back", right: "", act: DialogAct::None };
+        }
+        let lines = vec![
+            "Make sudo ask for the password?".to_string(),
+            "Terminals and SSH ask for it too.".to_string(),
+            "Menus ask on this screen.".to_string(),
+        ];
+        Dialog { lines, left: "Cancel", right: "Apply", act: DialogAct::SudoAsk }
+    }
+    /// Before SSH takes keys only: the keys that will still log in, or why there
+    /// are none, and how to add one from the computer that holds it.
+    fn ssh_keys_dialog(keys: Result<Vec<String>, String>) -> Dialog {
+        let fit = dialog_fit;
+        match keys {
+            Ok(keys) if !keys.is_empty() => {
+                let n = keys.len();
+                let mut lines = vec![
+                    "SSH with keys only?".to_string(),
+                    "Passwords stop working.".to_string(),
+                    fit(format!("{n} key{}: {}", if n == 1 { "" } else { "s" }, keys[0])),
+                ];
+                if n > 1 {
+                    lines.push(format!("and {} more", n - 1));
+                }
+                Dialog { lines, left: "Cancel", right: "Apply", act: DialogAct::SshKeysOnly }
+            }
+            // Nothing would log in: how to add a key, from the computer that holds it.
+            Ok(_) => {
+                let user = cz::security::user_name().unwrap_or_else(|| "kali".into());
+                let lines = vec![
+                    "No SSH key on the device.".to_string(),
+                    "Add one from your computer:".to_string(),
+                    fit(format!("ssh-copy-id {user}@<address>")),
+                ];
+                Dialog { lines, left: "Back", right: "", act: DialogAct::None }
+            }
+            Err(why) => {
+                let words: Vec<String> = why.split(' ').map(str::to_string).collect();
+                let mut lines = vec!["SSH stays as it is.".to_string()];
+                lines.extend(dialog_wrap(&words));
+                Dialog { lines, left: "Back", right: "", act: DialogAct::None }
+            }
+        }
     }
     #[cfg(feature = "remote")]
     fn certificate_prompt(action: demo::HttpsAction) -> Dialog {
@@ -4655,13 +4836,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // to come back with it: the main menu draws none and a submenu draws its own.
     macro_rules! menu_again {
         () => {{
-            let menu = stack.last().unwrap().0;
-            demo::apply_menu(&screen, menu, &net_now);
-            screen.set_breadcrumb(
-                if menu.title.is_empty() { String::new() } else { format!("> {}", menu.title) }
-                    .as_str()
-                    .into(),
-            );
+            demo::apply_stack(&screen, &stack, &net_now);
             screen.set_screen(Screen::Menu);
         }};
     }
@@ -4821,6 +4996,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // Turning the password lock on waits for the password, asked at the top of the
     // loop where nothing else holds the keyboard.
     let mut confirm_lock = false;
+    // Settings > Security > Login Password: the prompt that changes it, next turn.
+    let mut change_password = false;
+    // The password change is the first step of the Harden preset.
+    let mut harden_change = false;
+    let mut confirm_for: Option<Confirmed> = None;
+    // A dialog whose lines are found on a thread: what Harden would do, or the SSH
+    // keys. Shown when they are.
+    let mut dialog_soon: Option<std::sync::mpsc::Receiver<Dialog>> = None;
+    // A Security change running as root: what came of it.
+    let mut harden: Option<cz::security::Job> = None;
     // A dropdown open over a menu row, and the one last put on the screen.
     let mut dropdown: Option<cz::dropdown::Open> = None;
     let mut last_drop: Option<cz::dropdown::Open> = None;
@@ -5239,7 +5424,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     }
                     (_, selected, scroll) = *stack.last().unwrap();
-                    demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                    demo::apply_stack(&screen, &stack, &net_now);
                 }
                 _ => {
                     net.set_airplane(!net_now.airplane);
@@ -5384,11 +5569,26 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
 
         // The password: to open a sealed lock, or before one may be sealed at all.
-        if (lock.sealed && lock.prompt_wanted) || confirm_lock {
+        if (lock.sealed && lock.prompt_wanted)
+            || confirm_lock
+            || change_password
+            || confirm_for.is_some()
+        {
             use cz::unlock::Purpose;
-            let purpose = if lock.sealed { Purpose::Unlock } else { Purpose::Confirm };
+            let purpose = if lock.sealed {
+                Purpose::Unlock
+            } else if confirm_lock {
+                Purpose::Confirm
+            } else if change_password {
+                Purpose::Change
+            } else {
+                Purpose::Apply
+            };
+            let hardening = std::mem::take(&mut harden_change);
+            let confirmed = confirm_for.take();
             lock.prompt_wanted = false;
             confirm_lock = false;
+            change_password = false;
             // A dropdown left up for the prompt to replace goes now, before the prompt
             // draws: the window draws it over any screen.
             dropdown = None;
@@ -5398,14 +5598,54 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 pending_input.clear();
                 press.cancel();
                 let accepted = match input.exclusive() {
-                    Ok(keys) => cz::unlock::Panel {
-                        screen: &screen,
-                        window: &window,
-                        input: keys.0,
-                        sink,
-                        backlight: &mut cz.backlight,
+                    Ok(keys) => {
+                        let mut panel = cz::unlock::Panel {
+                            screen: &screen,
+                            window: &window,
+                            input: keys.0,
+                            sink,
+                            backlight: &mut cz.backlight,
+                        };
+                        if purpose == Purpose::Change {
+                            let change = panel.change(&mut frame)?;
+                            if change.is_some() && harden.is_some() {
+                                dialog = Some(busy_dialog());
+                            } else if let Some(change) = change {
+                                harden = Some(if hardening {
+                                    eprintln!("security       hardening, with a new password");
+                                    cz::security::harden(Some(change), None)
+                                } else {
+                                    eprintln!("security       changing the login password");
+                                    cz::security::change_password(change.current, change.new)
+                                });
+                            }
+                            false
+                        } else if purpose == Purpose::Apply {
+                            let password = panel.confirm(&mut frame)?;
+                            if password.is_some() && harden.is_some() {
+                                dialog = Some(busy_dialog());
+                            } else if let Some(password) = password {
+                                harden = match confirmed {
+                                    Some(Confirmed::SudoAsk) => {
+                                        eprintln!("security       sudo to ask");
+                                        Some(cz::security::set_sudo(true, Some(password)))
+                                    }
+                                    Some(Confirmed::Harden) => {
+                                        eprintln!("security       hardening");
+                                        Some(cz::security::harden(None, Some(password)))
+                                    }
+                                    Some(Confirmed::UndoHarden) => {
+                                        eprintln!("security       back to the defaults");
+                                        Some(cz::security::undo(Some(password)))
+                                    }
+                                    None => None,
+                                };
+                            }
+                            false
+                        } else {
+                            panel.ask(purpose, &mut frame)?
+                        }
                     }
-                    .ask(purpose, &mut frame)?,
                     Err(e) => {
                         eprintln!("lock           no keyboard for the password: {e}");
                         false
@@ -5431,11 +5671,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     (Purpose::Confirm, true) => {
                         cz::security::set_unlock(cz::security::Unlock::Password);
                         if screen.get_screen() == Screen::Menu {
-                            demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                            demo::apply_stack(&screen, &stack, &net_now);
                         }
                         window.request_redraw();
                     }
-                    (_, false) => {}
+                    (Purpose::Change | Purpose::Apply, _) | (_, false) => window.request_redraw(),
                 }
             }
         }
@@ -5959,14 +6199,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
 
-        // A fresh look at what the device leaves open: the Security menu shows it.
+        // A fresh look at what the device leaves open: the Security menus show it.
         let seen = cz::security::audit_generation();
         if seen != security_seen {
             security_seen = seen;
-            if screen.get_screen() == Screen::Menu
-                && std::ptr::eq(stack.last().unwrap().0, &demo::SECURITY)
-            {
-                demo::apply_menu(&screen, &demo::SECURITY, &net_now);
+            let current = stack.last().unwrap().0;
+            if screen.get_screen() == Screen::Menu && demo::is_security_menu(current) {
+                demo::apply_stack(&screen, &stack, &net_now);
                 window.request_redraw();
             }
         }
@@ -6314,7 +6553,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 cz.last_stealth_shown = stealth_now;
                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                 if screen.get_screen() == Screen::Menu {
-                    demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                    demo::apply_stack(&screen, &stack, &net_now);
                 }
             }
         }
@@ -6607,7 +6846,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                     mgr_dirty = true;
                     if screen.get_screen() == Screen::Menu {
-                        demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                        demo::apply_stack(&screen, &stack, &net_now);
                     }
                     dialog = match outcome {
                         Ok(()) => {
@@ -6633,6 +6872,55 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                     };
                 }
+            }
+        }
+
+        if let Some(rx) = &dialog_soon {
+            match rx.try_recv() {
+                Ok(found) => {
+                    dialog_soon = None;
+                    // Only where it was asked for: a menu with no other dialog up.
+                    if dialog.is_none() && screen.get_screen() == Screen::Menu {
+                        dialog = Some(found);
+                        window.request_redraw();
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => dialog_soon = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        // A Security change is done: it says so briefly, or why not in a dialog.
+        if let Some(rx) = &harden {
+            match rx.try_recv() {
+                Ok(result) => {
+                    harden = None;
+                    match result {
+                        Ok(done) => {
+                            eprintln!("security       {done}");
+                            notice =
+                                Some((vec![done.into()], Instant::now() + Duration::from_secs(2)));
+                        }
+                        Err(cz::security::Refused { heading, why }) => {
+                            eprintln!("security       change refused: {why}");
+                            let words: Vec<String> = why.split(' ').map(str::to_string).collect();
+                            let mut lines = vec![heading.to_string()];
+                            lines.extend(dialog_wrap(&words));
+                            dialog = Some(Dialog {
+                                lines,
+                                left: "Back",
+                                right: "",
+                                act: DialogAct::None,
+                            });
+                        }
+                    }
+                    if screen.get_screen() == Screen::Menu {
+                        demo::apply_stack(&screen, &stack, &net_now);
+                    }
+                    window.request_redraw();
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => harden = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
 
@@ -7750,7 +8038,43 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             Some((cz::dropdown::Choice::Unlock, _)) => {
                                 dropdown = None;
                                 cz::security::set_unlock(cz::security::Unlock::Keys);
-                                demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                                demo::apply_stack(&screen, &stack, &net_now);
+                            }
+                            // Keys only shows the keys that will still log in first,
+                            // or says that none would.
+                            Some((cz::dropdown::Choice::Ssh, at)) => {
+                                use cz::security::Ssh;
+                                dropdown = None;
+                                let to = cz::dropdown::SSH_AT[at];
+                                if to == Ssh::Keys {
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    std::thread::spawn(move || {
+                                        let _ = tx.send(ssh_keys_dialog(cz::security::ssh_keys()));
+                                    });
+                                    dialog_soon = Some(rx);
+                                } else if harden.is_some() {
+                                    dialog = Some(busy_dialog());
+                                } else {
+                                    eprintln!("security       SSH to {to:?}");
+                                    harden = Some(cz::security::set_ssh(to));
+                                }
+                                demo::apply_stack(&screen, &stack, &net_now);
+                            }
+                            // Asking only once the password is confirmed, and never
+                            // for the password everyone knows.
+                            Some((cz::dropdown::Choice::Sudo, at)) => {
+                                dropdown = None;
+                                if !cz::dropdown::SUDO_OPEN_AT[at] {
+                                    let audit = cz::security::audit();
+                                    let default = audit.and_then(|a| a.default_password);
+                                    dialog = Some(sudo_ask_dialog(default != Some(false)));
+                                } else if harden.is_some() {
+                                    dialog = Some(busy_dialog());
+                                } else {
+                                    eprintln!("security       sudo to need no password");
+                                    harden = Some(cz::security::set_sudo(false, None));
+                                }
+                                demo::apply_stack(&screen, &stack, &net_now);
                             }
                             None => dropdown = None,
                         }
@@ -8419,7 +8743,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         let (menu, sel, scr) = *stack.last().unwrap();
                         selected = sel;
                         scroll = scr;
-                        demo::apply_menu(&screen, menu, &net_now);
+                        demo::apply_stack(&screen, &stack, &net_now);
                         eprintln!(
                             "menu           back to {}",
                             if menu.title.is_empty() { "main" } else { menu.title }
@@ -8437,8 +8761,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     if demo::dropdown_of(&row.act).is_some() =>
                 {
                     let choice = demo::dropdown_of(&row.act).unwrap();
-                    dropdown = Some(cz::dropdown::Open::new(choice, selected as usize));
-                    eprintln!("menu           dropdown {}", row.label);
+                    let runs_job =
+                        matches!(choice, cz::dropdown::Choice::Ssh | cz::dropdown::Choice::Sudo);
+                    // Not while the row still says Checking.
+                    dropdown = if runs_job && harden.is_some() {
+                        dialog = Some(busy_dialog());
+                        None
+                    } else {
+                        cz::dropdown::Open::new(choice, selected as usize)
+                    };
+                    if dropdown.is_some() {
+                        eprintln!("menu           dropdown {}", row.label);
+                    }
                 }
                 #[cfg(feature = "remote")]
                 (true, FlipperKey::Left | FlipperKey::Right)
@@ -8488,7 +8822,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         if event.key == FlipperKey::Left { 1 } else { 2 },
                         Instant::now() + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
                     ));
-                    demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                    demo::apply_stack(&screen, &stack, &net_now);
                 }
                 (true, FlipperKey::Left) | (true, FlipperKey::Right) if is_step => {
                     let right = event.key == FlipperKey::Right;
@@ -8562,7 +8896,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             if right { 2 } else { 1 },
                             Instant::now() + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
                         ));
-                        demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                        demo::apply_stack(&screen, &stack, &net_now);
                     }
                 }
                 // Enter on the layout row's `More...` opens the picker, below.
@@ -8641,7 +8975,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             2,
                             Instant::now() + Duration::from_millis(timing::CHEVRON_FLASH_MS as u64),
                         ));
-                        demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                        demo::apply_stack(&screen, &stack, &net_now);
                     }
                 }
                 (true, FlipperKey::Ok) | (true, FlipperKey::Run) if is_toggle => {
@@ -8681,7 +9015,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         _ => {}
                     }
-                    demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                    demo::apply_stack(&screen, &stack, &net_now);
                 }
                 (true, FlipperKey::Ok) | (true, FlipperKey::Run) => {
                     press.row(FlipperKey::Ok, Instant::now() + flash);
@@ -8747,7 +9081,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 });
                             }
                         }
-                        demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                        demo::apply_stack(&screen, &stack, &net_now);
                     }
                     if d.act == DialogAct::InstallDeps {
                         match (slot, deps.take()) {
@@ -8826,7 +9160,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     } else if slot == Some(4) && d.act == DialogAct::EnableUsbGadget {
                         let _ = flipper_ui::leds::cz::enable_usb_gadget_net();
                         if screen.get_screen() == Screen::Menu {
-                            demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                            demo::apply_stack(&screen, &stack, &net_now);
                         }
                         window.request_redraw();
                     } else if slot == Some(4) && d.act == DialogAct::EnterDesktopInput {
@@ -8908,6 +9242,24 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         cz.backlight.wake(Instant::now());
                         menu_again!();
                         window.request_redraw();
+                    } else if slot == Some(4) && d.act == DialogAct::UndoHarden {
+                        confirm_for = Some(Confirmed::UndoHarden);
+                    } else if slot == Some(4) && d.act == DialogAct::SudoAsk {
+                        confirm_for = Some(Confirmed::SudoAsk);
+                    } else if let (Some(4), DialogAct::Harden(new_password)) = (slot, &d.act) {
+                        if *new_password {
+                            change_password = true;
+                            harden_change = true;
+                        } else {
+                            confirm_for = Some(Confirmed::Harden);
+                        }
+                    } else if slot == Some(4) && d.act == DialogAct::SshKeysOnly {
+                        if harden.is_some() {
+                            dialog = Some(busy_dialog());
+                        } else {
+                            eprintln!("security       SSH to keys only");
+                            harden = Some(cz::security::set_ssh(cz::security::Ssh::Keys));
+                        }
                     } else if slot == Some(4) && d.act == DialogAct::ClearAirplane {
                         net.set_airplane(false);
                         flipper_ui::mm::reset_all_after(flipper_ui::mm::RADIO_SETTLE);
@@ -9758,7 +10110,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             stack.push((next, 0, 0));
                             selected = 0;
                             scroll = 0;
-                            demo::apply_menu(&screen, next, &net_now);
+                            demo::apply_stack(&screen, &stack, &net_now);
                             eprintln!("menu           {}", next.title);
                         }
                         demo::Act::Manager => {
@@ -9869,13 +10221,33 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             screen.set_screen(Screen::TextInput);
                             press.cancel();
                         }
+                        demo::Act::ChangePassword | demo::Act::Harden | demo::Act::UndoHarden
+                            if harden.is_some() =>
+                        {
+                            dialog = Some(busy_dialog());
+                        }
+                        demo::Act::ChangePassword => change_password = true,
+                        demo::Act::Harden => {
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(harden_dialog(&cz::security::plan()));
+                            });
+                            dialog_soon = Some(rx);
+                        }
+                        demo::Act::UndoHarden => {
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(undo_dialog(&cz::security::undo_plan()));
+                            });
+                            dialog_soon = Some(rx);
+                        }
                         demo::Act::KvmPinNew => {
                             cz::kvm_pin::renew();
                             #[cfg(feature = "remote")]
                             {
                                 cz.kvm_sync_now = true;
                             }
-                            demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                            demo::apply_stack(&screen, &stack, &net_now);
                         }
                         demo::Act::Editor(i) => {
                             let ed = &cz::text_editor::EDITORS[*i];
@@ -9883,7 +10255,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 if cz::text_editor::select(*i) {
                                     eprintln!("action         text editor {}", ed.name);
                                 }
-                                demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                                demo::apply_stack(&screen, &stack, &net_now);
                             } else {
                                 // Name what is being agreed to: its size, and that
                                 // it comes over the network.
@@ -9972,7 +10344,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             was_app_panel = true;
                             drop_pending = true;
                             cz.backlight.wake(Instant::now());
-                            demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                            demo::apply_stack(&screen, &stack, &net_now);
                             window.request_redraw();
                         }
                         demo::Act::LockScreen => {
@@ -10022,6 +10394,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | demo::Act::Backlight
                         | demo::Act::LcdTimeout
                         | demo::Act::LockMode
+                        | demo::Act::SshLogin
+                        | demo::Act::SudoMode
                         | demo::Act::AutoLock
                         | demo::Act::LockAtBoot
                         | demo::Act::Audio
@@ -10469,7 +10843,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                 }
             }
-            demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+            demo::apply_stack(&screen, &stack, &net_now);
             // The settings modal puts Disconnect at the top only for the live
             // connection, and which one that is may be what just changed.
             if let wifi::Modal::Details(d) = &mut wifi_modal {
@@ -10713,7 +11087,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 cz.last_vnc_shown = now_vnc;
                 link_scroll = apply_idle(&screen, &idle, link_scroll);
                 if screen.get_screen() == Screen::Menu {
-                    demo::apply_menu(&screen, stack.last().unwrap().0, &net_now);
+                    demo::apply_stack(&screen, &stack, &net_now);
                 }
                 #[cfg(feature = "remote")]
                 let web_keyboard = flipper_ui::remote::vnc::keyboard_tab_open();
@@ -11109,6 +11483,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             !pending_input.is_empty()
                 || cz::fb_handoff::switch_asked()
                 || confirm_lock
+                || change_password
+                || confirm_for.is_some()
+                || dialog_soon.is_some()
                 || (lock.sealed && lock.prompt_wanted),
         );
     }

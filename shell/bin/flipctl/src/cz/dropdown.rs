@@ -15,29 +15,50 @@ use flipper_ui::ui::{MenuDropItem, Root};
 pub enum Choice {
     /// Settings > Security > Unlock With.
     Unlock,
+    /// Settings > Security > SSH.
+    Ssh,
+    /// Settings > Security > sudo.
+    Sudo,
 }
+
+/// What each SSH entry sets, in the order of [`Choice::options`].
+pub const SSH_AT: [super::security::Ssh; 3] =
+    [super::security::Ssh::Password, super::security::Ssh::Keys, super::security::Ssh::Off];
+/// Whether each sudo entry needs no password, in the order of [`Choice::options`].
+pub const SUDO_OPEN_AT: [bool; 2] = [true, false];
 
 impl Choice {
     pub fn options(self) -> &'static [&'static str] {
         match self {
             // As the lock screen puts it.
             Choice::Unlock => &["TAB or ENTER", "Password"],
+            // As the Security status puts it.
+            Choice::Ssh => &["Password login", "Keys only", "OFF"],
+            Choice::Sudo => &["No password", "Asks password"],
         }
     }
 
-    /// The option in use now.
-    pub fn current(self) -> usize {
+    /// The option in use now. `None` while the device is still being looked at:
+    /// SSH and sudo are found on a thread, and found again after each change.
+    pub fn current(self) -> Option<usize> {
+        use super::security::audit;
         match self {
-            Choice::Unlock => match super::security::unlock() {
+            Choice::Unlock => Some(match super::security::unlock() {
                 super::security::Unlock::Keys => 0,
                 super::security::Unlock::Password => 1,
-            },
+            }),
+            Choice::Ssh => {
+                audit().and_then(|a| a.ssh).and_then(|ssh| SSH_AT.iter().position(|&at| at == ssh))
+            }
+            Choice::Sudo => audit()
+                .and_then(|a| a.sudo_open)
+                .and_then(|open| SUDO_OPEN_AT.iter().position(|&at| at == open)),
         }
     }
 
     /// The row's value, as its chip shows it.
     pub fn status(self) -> String {
-        self.options()[self.current()].to_string()
+        self.current().map_or("Checking", |at| self.options()[at]).to_string()
     }
 }
 
@@ -49,11 +70,18 @@ pub struct Open {
     pub row: usize,
     /// The option the selector is on.
     pub at: usize,
+    /// The option in use when it opened: what it shows as in use, and what a pick
+    /// is a change from. A look at the device that comes in while it is open
+    /// changes neither.
+    pub was: usize,
 }
 
 impl Open {
-    pub fn new(choice: Choice, row: usize) -> Self {
-        Self { choice, row, at: choice.current() }
+    /// `None` while the option in use is not known yet: nothing can be picked
+    /// against it.
+    pub fn new(choice: Choice, row: usize) -> Option<Self> {
+        let was = choice.current()?;
+        Some(Self { choice, row, at: was, was })
     }
 
     /// Up and down move the selector, and stop at the ends: two options are not
@@ -68,7 +96,7 @@ impl Open {
 
     /// The option chosen, or `None` when it is the one already in use.
     pub fn pick(&self) -> Option<usize> {
-        (self.at != self.choice.current()).then_some(self.at)
+        (self.at != self.was).then_some(self.at)
     }
 }
 
@@ -134,7 +162,7 @@ pub fn show(screen: &Root, open: Option<&Open>) {
     };
     let submenu = !screen.get_breadcrumb().is_empty();
     let l = layout(open, screen.get_scroll(), screen.get_total(), submenu);
-    let current = open.choice.current();
+    let current = open.was;
     let items: Vec<MenuDropItem> = open
         .choice
         .options()
@@ -158,8 +186,18 @@ pub fn show(screen: &Root, open: Option<&Open>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn each_entry_has_one_value() {
+        assert_eq!(SSH_AT.len(), Choice::Ssh.options().len());
+        assert_eq!(SUDO_OPEN_AT.len(), Choice::Sudo.options().len());
+        assert_eq!(Choice::Ssh.options()[0], "Password login");
+        assert_eq!(SSH_AT[0], super::super::security::Ssh::Password);
+        assert_eq!(Choice::Sudo.options()[1], "Asks password");
+        assert!(!SUDO_OPEN_AT[1]);
+    }
+
     fn open(row: usize) -> Open {
-        Open { choice: Choice::Unlock, row, at: 0 }
+        Open { choice: Choice::Unlock, row, at: 0, was: 0 }
     }
 
     #[test]

@@ -1,14 +1,16 @@
-//! The password prompt of a sealed lock, and the one that confirms the password
-//! before a lock may be sealed at all.
+//! The password prompt of a sealed lock, the one that confirms the password
+//! before a lock may be sealed at all, and the one that changes it.
 //!
 //! A sealed lock first shows the lock screen a plain lock does, "Press TAB or
 //! ENTER", alone on the panel; the password field follows those keys, and Esc in it
-//! goes back to the lock screen.
+//! goes back to the lock screen. A change asks for the current password, checked
+//! as an unlock is (wrong ones count the same), then the new one twice.
 //!
 //! Like a sudo question it has a private frame and the keyboard to itself (the
 //! caller holds the grab): nothing typed reaches a terminal, an app, Web KVM or a
 //! frame anybody else is shown. The field is drawn over nothing, so a locked device
 //! shows no address, status or menu around it.
+pub use super::prompt::Purpose;
 use super::{
     backlight::Backlight,
     direct_kbd::apply_typed_to_text_input,
@@ -18,7 +20,7 @@ use super::{
     security,
 };
 use flipper_ui::{
-    admin,
+    admin::{self, Zeroizing},
     evdev::{EvdevSource, TypedEvent},
     keyboard::TextInput,
     pixel::Gray8,
@@ -29,15 +31,6 @@ use flipper_ui::{
 use slint::{platform::software_renderer::MinimalSoftwareWindow, ModelRc, SharedString, VecModel};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
-
-/// Why the password is asked for.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum Purpose {
-    /// To open a sealed lock.
-    Unlock,
-    /// To turn the password lock on: whoever does so shows they know it.
-    Confirm,
-}
 
 /// With no key for this long the prompt goes away, and a sealed panel dark again.
 const IDLE: Duration = Duration::from_secs(30);
@@ -50,13 +43,17 @@ enum Stage {
     Banner,
     /// The password field.
     Password,
+    /// A change: the new password.
+    New,
+    /// A change: the new password again.
+    Again,
 }
 
 impl Stage {
     fn idle(self) -> Duration {
         match self {
             Stage::Banner => lock::LOCK_AWAKE,
-            Stage::Password => IDLE,
+            Stage::Password | Stage::New | Stage::Again => IDLE,
         }
     }
 
@@ -69,7 +66,7 @@ impl Stage {
                 screen.set_modal_left("".into());
                 screen.set_modal_right("Unlock".into());
             }
-            Stage::Password => {
+            Stage::Password | Stage::New | Stage::Again => {
                 screen.set_curtain(false);
                 screen.set_modal_lines(ModelRc::default());
                 screen.set_modal_left("".into());
@@ -102,10 +99,14 @@ impl Drop for Entry {
 
 impl Entry {
     fn new(purpose: Purpose) -> Self {
-        let title = match purpose {
+        Self::titled(match purpose {
             Purpose::Unlock => "Device locked",
             Purpose::Confirm => "Password lock",
-        };
+            Purpose::Change | Purpose::Apply => "Login password",
+        })
+    }
+
+    fn titled(title: &str) -> Self {
         let mut input = TextInput::draft(title, "");
         // Avoid reallocating a partly typed secret.
         input.text.reserve(admin::MAX_PASSWORD + 4);
@@ -136,6 +137,16 @@ impl Entry {
     }
 }
 
+pub use super::security::Change;
+
+#[derive(Default)]
+struct Outcome {
+    accepted: bool,
+    change: Option<Change>,
+    /// The password given, for [`Purpose::Apply`]: sudo gets it, when it asks.
+    password: Option<Zeroizing<String>>,
+}
+
 pub struct Panel<'a> {
     pub screen: &'a Root,
     pub window: &'a MinimalSoftwareWindow,
@@ -150,6 +161,25 @@ impl Panel<'_> {
     /// shell's own frame: drawn again after, and put on the panel unless the lock
     /// stays sealed.
     pub fn ask(&mut self, purpose: Purpose, public: &mut Vec<Gray8>) -> std::io::Result<bool> {
+        self.run(purpose, public).map(|o| o.accepted)
+    }
+
+    /// Ask for the current password and a new one. `None` when it was left, or the
+    /// current one was not given. Nothing is changed here.
+    pub fn change(&mut self, public: &mut Vec<Gray8>) -> std::io::Result<Option<Change>> {
+        self.run(Purpose::Change, public).map(|o| o.change)
+    }
+
+    /// Ask for the password before a change that rests on it. The password, once
+    /// it is the right one; `None` when the prompt was left.
+    pub fn confirm(
+        &mut self,
+        public: &mut Vec<Gray8>,
+    ) -> std::io::Result<Option<Zeroizing<String>>> {
+        self.run(Purpose::Apply, public).map(|o| o.password)
+    }
+
+    fn run(&mut self, purpose: Purpose, public: &mut Vec<Gray8>) -> std::io::Result<Outcome> {
         let screen = self.screen;
         let before = screen.get_screen();
         let modal = (screen.get_modal_lines(), screen.get_modal_left(), screen.get_modal_right());
@@ -162,7 +192,7 @@ impl Panel<'_> {
         let mut lit = false;
         let mut stage = match purpose {
             Purpose::Unlock => Stage::Banner,
-            Purpose::Confirm => Stage::Password,
+            Purpose::Confirm | Purpose::Change | Purpose::Apply => Stage::Password,
         };
         stage.show(screen);
         screen.set_kb_pressed_slot(-1);
@@ -173,7 +203,12 @@ impl Panel<'_> {
         let mut retry = false;
         let mut shown_wait = u64::MAX;
         let mut dirty = true;
-        let mut accepted = false;
+        let mut outcome = Outcome::default();
+        // A change: the current password once it is checked, the new one once typed,
+        // and why the new field was emptied.
+        let mut current: Option<Zeroizing<String>> = None;
+        let mut first: Option<Zeroizing<String>> = None;
+        let mut note: Option<&'static str> = None;
         loop {
             let now = Instant::now();
             if self.input.take_key_activity() {
@@ -207,9 +242,23 @@ impl Panel<'_> {
                 while self.input.poll_typed().is_some() {}
                 match rx.try_recv() {
                     Err(TryRecvError::Empty) => {}
+                    Ok(true) if purpose == Purpose::Change => {
+                        security::note_right();
+                        checking = None;
+                        current = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
+                        entry = Entry::titled("New password");
+                        stage = Stage::New;
+                        stage.show(screen);
+                        self.input.swallow_wake_and_clear();
+                        dirty = true;
+                    }
                     Ok(true) => {
                         security::note_right();
-                        accepted = true;
+                        outcome.accepted = true;
+                        if purpose == Purpose::Apply {
+                            outcome.password =
+                                Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
+                        }
                         break;
                     }
                     Ok(false) | Err(TryRecvError::Disconnected) => {
@@ -224,12 +273,7 @@ impl Panel<'_> {
             } else {
                 // Navigation keys are typed keys too; only the typed queue is read.
                 while self.input.poll().is_some() {}
-                let kind = Kind::Unlock {
-                    confirm: purpose == Purpose::Confirm,
-                    retry: retry && !entry.edited,
-                    wait,
-                    checking: false,
-                };
+                let kind = stage_kind(stage, purpose, retry, note, &entry, wait, false);
                 let alt = self.input.take_alt(true, now);
                 dirty |= entry.reveal.update(true, alt.tapped, alt.held);
                 let mut step = Step::Edit;
@@ -252,6 +296,31 @@ impl Panel<'_> {
                         dirty = true;
                     }
                     Step::Cancel => break,
+                    Step::Submit if stage == Stage::New => {
+                        let typed = &entry.input.text;
+                        if current.as_ref().is_some_and(|c| c.as_str() == typed.as_str()) {
+                            note = Some("That is the current password.");
+                            entry = Entry::titled("New password");
+                        } else {
+                            first = Some(Zeroizing::new(std::mem::take(&mut entry.input.text)));
+                            entry = Entry::titled("New password again");
+                            stage = Stage::Again;
+                            note = None;
+                        }
+                    }
+                    Step::Submit if stage == Stage::Again => {
+                        if first.as_ref().is_some_and(|f| f.as_str() == entry.input.text.as_str()) {
+                            if let (Some(current), Some(new)) = (current.take(), first.take()) {
+                                outcome.change = Some(Change { current, new });
+                            }
+                            outcome.accepted = true;
+                            break;
+                        }
+                        first = None;
+                        note = Some("They did not match. Try again.");
+                        entry = Entry::titled("New password");
+                        stage = Stage::New;
+                    }
                     Step::Submit => {
                         // A copy is checked, and cleared when it has been. The field
                         // keeps its own, so a long password with one key wrong can be
@@ -268,13 +337,8 @@ impl Panel<'_> {
                     Step::Edit => {}
                 }
             }
-            let kind = Kind::Unlock {
-                confirm: purpose == Purpose::Confirm,
-                retry: retry && !entry.edited,
-                wait,
-                checking: checking.is_some(),
-            };
-            let cursor = stage == Stage::Password && entry.input.cursor_visible();
+            let kind = stage_kind(stage, purpose, retry, note, &entry, wait, checking.is_some());
+            let cursor = stage != Stage::Banner && entry.input.cursor_visible();
             if dirty || cursor != screen.get_kb_cursor_on() {
                 kind.apply(screen, &entry.input, entry.reveal, cursor);
                 self.window.request_redraw();
@@ -292,8 +356,10 @@ impl Panel<'_> {
             self.input.wait(Duration::from_millis(16));
         }
         // An answer still being checked is dropped with its thread's channel; the
-        // secret itself is cleared by `check_password` when it is done.
+        // secret itself is cleared by `check_password` when it is done. A change
+        // left part way clears what it holds as it goes.
         drop(entry);
+        drop((current, first));
         private.fill(Gray8::default());
         self.input.swallow_wake_and_clear();
         screen.set_kb_text("".into());
@@ -307,7 +373,7 @@ impl Panel<'_> {
         screen.set_modal_right(modal.2);
         self.window.request_redraw();
         render_into(self.window, public);
-        if accepted || purpose == Purpose::Confirm {
+        if outcome.accepted || purpose != Purpose::Unlock {
             // A shell that has never drawn has no frame to put back yet; its first
             // one follows.
             if public.len() == private.len() {
@@ -319,7 +385,27 @@ impl Panel<'_> {
             self.sink.commit(Frame::new(&private, PANEL_W, PANEL_H), full)?;
             self.backlight.sleep();
         }
-        Ok(accepted)
+        Ok(outcome)
+    }
+}
+
+/// How the field is drawn at `stage`.
+fn stage_kind(
+    stage: Stage,
+    purpose: Purpose,
+    retry: bool,
+    note: Option<&'static str>,
+    entry: &Entry,
+    wait: u64,
+    checking: bool,
+) -> Kind {
+    match stage {
+        Stage::New | Stage::Again => {
+            Kind::NewPassword { again: stage == Stage::Again, note: note.filter(|_| !entry.edited) }
+        }
+        Stage::Banner | Stage::Password => {
+            Kind::Unlock { purpose, retry: retry && !entry.edited, wait, checking }
+        }
     }
 }
 
@@ -328,7 +414,7 @@ mod tests {
     use super::*;
 
     fn kind(wait: u64) -> Kind {
-        Kind::Unlock { confirm: false, retry: false, wait, checking: false }
+        Kind::Unlock { purpose: Purpose::Unlock, retry: false, wait, checking: false }
     }
 
     #[test]
@@ -347,7 +433,8 @@ mod tests {
     /// and nothing is drawn as a warning, so the text is not shown in red.
     #[test]
     fn a_check_or_a_pause_holds_enter_without_a_warning() {
-        let checking = Kind::Unlock { confirm: true, retry: false, wait: 0, checking: true };
+        let checking =
+            Kind::Unlock { purpose: Purpose::Confirm, retry: false, wait: 0, checking: true };
         for k in [checking, kind(30)] {
             assert!(k.busy());
             assert_eq!(k.warning("kali"), "");

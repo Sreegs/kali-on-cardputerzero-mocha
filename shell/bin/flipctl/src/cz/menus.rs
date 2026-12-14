@@ -49,6 +49,43 @@ pub fn crumb(stack: &[(&'static Menu, i32, i32)], leaf: &str) -> String {
     format!("> {}", parts.join(" > "))
 }
 
+/// Full breadcrumb trail along an active navigation stack, e.g.
+/// `"> Settings > Security > Network & USB > Web KVM (:8899)"`.
+pub fn stack_trail(stack: &[(&'static Menu, i32, i32)]) -> String {
+    let parts: Vec<&str> =
+        stack.iter().map(|(m, _, _)| m.title).filter(|t| !t.is_empty()).collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("> {}", parts.join(" > "))
+    }
+}
+
+/// Canonical breadcrumb trail from `MAIN` down to `menu`, e.g.
+/// `"> Settings > Security > Device Lock"`.
+pub fn menu_trail(menu: &'static Menu) -> String {
+    fn path(from: &'static Menu, to: &'static Menu, out: &mut Vec<&'static str>) -> bool {
+        if std::ptr::eq(from, to) {
+            return true;
+        }
+        for row in from.rows {
+            if let Act::Sub(next) = row.act {
+                out.push(next.title);
+                if path(next, to, out) {
+                    return true;
+                }
+                out.pop();
+            }
+        }
+        false
+    }
+    let mut parts = Vec::new();
+    if menu.title.is_empty() || !path(&MAIN, menu, &mut parts) {
+        return if menu.title.is_empty() { String::new() } else { format!("> {}", menu.title) };
+    }
+    format!("> {}", parts.join(" > "))
+}
+
 pub fn can_host_apps() -> bool {
     #[cfg(feature = "wayland")]
     {
@@ -134,6 +171,14 @@ pub fn modem_key(visible: &[&'static Row], selected: i32) -> String {
     modem_entries().get(nth).map(|e| e.key.clone()).unwrap_or_default()
 }
 
+/// [`apply_menu`] for the menu on top of `stack`, with the path that was taken to it:
+/// a menu under more than one parent (Web KVM) keeps the one the user came by.
+pub fn apply_stack(screen: &Root, stack: &[(&'static Menu, i32, i32)], net: &flipper_ui::net::Net) {
+    let Some(&(menu, _, _)) = stack.last() else { return };
+    apply_menu(screen, menu, net);
+    screen.set_breadcrumb(stack_trail(stack).as_str().into());
+}
+
 pub fn apply_menu(screen: &Root, menu: &'static Menu, net: &flipper_ui::net::Net) {
     let modems = modem_entries();
     let mut nth_modem = 0;
@@ -173,11 +218,7 @@ pub fn apply_menu(screen: &Root, menu: &'static Menu, net: &flipper_ui::net::Net
         .collect();
     screen.set_total(items.len() as i32);
     screen.set_items(slint::ModelRc::new(slint::VecModel::from(items)));
-    screen.set_breadcrumb(
-        if menu.title.is_empty() { String::new() } else { format!("> {}", menu.title) }
-            .as_str()
-            .into(),
-    );
+    screen.set_breadcrumb(menu_trail(menu).as_str().into());
 }
 
 /// Idle dashboard softkeys aligned 1:1 over physical keys `4`, `5`, `6`, `7`, `8`:
@@ -217,6 +258,16 @@ pub enum Act {
     AutoLock,
     /// `Security -> Lock at Boot`.
     LockAtBoot,
+    /// `Security -> Login Password`: change it.
+    ChangePassword,
+    /// `Security -> SSH`: keys only, passwords too, or off.
+    SshLogin,
+    /// `Security -> sudo`: asks for the password, or not.
+    SudoMode,
+    /// `Security -> Harden`: the drop-box preset, all at once.
+    Harden,
+    /// `Security -> Undo Harden`: the image defaults again, for testing.
+    UndoHarden,
     Audio,
     Rail(cz::Rail),
     UsbGadget,
@@ -329,6 +380,8 @@ pub enum Stat {
     LockAtBoot,
     /// A line of the Security menu's status part.
     Security(super::security::Item),
+    /// A summary status on a top-level `Settings -> Security` category row.
+    SecuritySummary(super::security::Summary),
 }
 
 pub struct Row {
@@ -525,23 +578,74 @@ pub static PACKAGES: Menu = Menu {
     ],
 };
 
-/// How the device locks, and what it leaves open. The status rows only report;
-/// what changes them comes in later rows of its own.
+/// Device lock behaviour (`Settings -> Security -> Device Lock`).
+/// Holding `Tab` locks the device from anywhere, so this submenu focuses on how
+/// and when the lock engages.
+#[rustfmt::skip]
+pub static SECURITY_LOCK: Menu = Menu {
+    title: "Device Lock",
+    rows: &[
+        Row { label: "Unlock With", icon: 28, frames: 1, stat: Stat::LockMode, act: Act::LockMode },
+        Row { label: "Auto-Lock", icon: 40, frames: 1, stat: Stat::AutoLock, act: Act::AutoLock },
+        Row { label: "Lock at Boot", icon: 41, frames: 1, stat: Stat::LockAtBoot, act: Act::LockAtBoot },
+    ],
+};
+
+/// Account credentials, `sudo` password enforcement, and SSH login policy
+/// (`Settings -> Security -> Login & Access`).
+#[rustfmt::skip]
+pub static SECURITY_ACCESS: Menu = Menu {
+    title: "Login & Access",
+    rows: &[
+        Row { label: "Login Password", icon: 42, frames: 1, stat: Stat::Security(super::security::Item::Password), act: Act::ChangePassword },
+        Row { label: "sudo", icon: 35, frames: 1, stat: Stat::Security(super::security::Item::Sudo), act: Act::SudoMode },
+        Row { label: "SSH", icon: 43, frames: 1, stat: Stat::Security(super::security::Item::Ssh), act: Act::SshLogin },
+    ],
+};
+
+/// External network and USB attack surface (`Settings -> Security -> Network & USB`),
+/// with live status and direct controls for Stealth Mode, Web KVM, and USB OTG Gadget.
+#[rustfmt::skip]
+pub static SECURITY_PORTS: Menu = Menu {
+    title: "Network & USB",
+    rows: &[
+        Row { label: "Stealth mode", icon: 48, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
+        Row { label: "Web KVM", icon: 1, frames: 1, stat: Stat::Security(super::security::Item::WebKvm), act: Act::Sub(&WEB_KVM) },
+        Row { label: "USB Gadget", icon: 37, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
+    ],
+};
+
+/// One-step drop-box hardening preset and factory-default reset
+/// (`Settings -> Security -> Hardening`).
+#[rustfmt::skip]
+pub static SECURITY_HARDEN: Menu = Menu {
+    title: "Hardening",
+    rows: &[
+        Row { label: "Harden", icon: 47, frames: 1, stat: Stat::None, act: Act::Harden },
+        Row { label: "Undo Harden", icon: 44, frames: 1, stat: Stat::None, act: Act::UndoHarden },
+    ],
+};
+
+/// Top-level `Settings -> Security` hub: four focused submenus that fit on the
+/// 5-row screen without scrolling and summarize each area at a glance.
 #[rustfmt::skip]
 pub static SECURITY: Menu = Menu {
     title: "Security",
     rows: &[
-        Row { label: "Lock Now", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
-        Row { label: "Unlock With", icon: 28, frames: 1, stat: Stat::LockMode, act: Act::LockMode },
-        Row { label: "Auto-Lock", icon: 31, frames: 1, stat: Stat::AutoLock, act: Act::AutoLock },
-        Row { label: "Lock at Boot", icon: 20, frames: 1, stat: Stat::LockAtBoot, act: Act::LockAtBoot },
-        Row { label: "Login Password", icon: 25, frames: 1, stat: Stat::Security(super::security::Item::Password), act: Act::Nothing },
-        Row { label: "sudo", icon: 22, frames: 1, stat: Stat::Security(super::security::Item::Sudo), act: Act::Nothing },
-        Row { label: "SSH", icon: 16, frames: 1, stat: Stat::Security(super::security::Item::Ssh), act: Act::Nothing },
-        Row { label: "Web KVM", icon: 1, frames: 1, stat: Stat::Security(super::security::Item::WebKvm), act: Act::Nothing },
-        Row { label: "USB Gadget", icon: 13, frames: 1, stat: Stat::Security(super::security::Item::Usb), act: Act::Nothing },
+        Row { label: "Device Lock", icon: 29, frames: 1, stat: Stat::SecuritySummary(super::security::Summary::Lock), act: Act::Sub(&SECURITY_LOCK) },
+        Row { label: "Login & Access", icon: 42, frames: 1, stat: Stat::SecuritySummary(super::security::Summary::Access), act: Act::Sub(&SECURITY_ACCESS) },
+        Row { label: "Network & USB", icon: 17, frames: 1, stat: Stat::SecuritySummary(super::security::Summary::Ports), act: Act::Sub(&SECURITY_PORTS) },
+        Row { label: "Hardening", icon: 47, frames: 1, stat: Stat::SecuritySummary(super::security::Summary::Harden), act: Act::Sub(&SECURITY_HARDEN) },
     ],
 };
+
+pub fn is_security_menu(menu: &'static Menu) -> bool {
+    std::ptr::eq(menu, &SECURITY)
+        || std::ptr::eq(menu, &SECURITY_LOCK)
+        || std::ptr::eq(menu, &SECURITY_ACCESS)
+        || std::ptr::eq(menu, &SECURITY_PORTS)
+        || std::ptr::eq(menu, &SECURITY_HARDEN)
+}
 
 pub fn is_card_menu(menu: &'static Menu) -> bool {
     std::ptr::eq(menu, &KALI)
@@ -562,28 +666,28 @@ pub fn card_menu(title: &str) -> Option<&'static Menu> {
 pub static SETTINGS: Menu = Menu {
     title: "Settings",
     rows: &[
-        Row { label: "UI Theme", icon: 22, frames: 1, stat: Stat::Theme, act: Act::Theme },
-        Row { label: "App Scaling", icon: 22, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
-        Row { label: "Ext. Kbd Layout", icon: 15, frames: 1, stat: Stat::KbdLayout, act: Act::KbdLayout },
+        Row { label: "Security", icon: 46, frames: 1, stat: Stat::None, act: Act::Sub(&SECURITY) },
+        Row { label: "UI Theme", icon: 32, frames: 1, stat: Stat::Theme, act: Act::Theme },
+        Row { label: "App Scaling", icon: 32, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
+        Row { label: "Ext. Kbd Layout", icon: 38, frames: 1, stat: Stat::KbdLayout, act: Act::KbdLayout },
         Row { label: "Text Editor", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
         Row { label: "Extra Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::Sub(&PACKAGES) },
-        Row { label: "Update Kali CZ", icon: 2, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Update) },
-        Row { label: "App Manager", icon: 4, frames: 10, stat: Stat::None, act: Act::Manager },
-        Row { label: "System info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
-        Row { label: "Battery info", icon: 20, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Battery) },
+        Row { label: "Update Kali CZ", icon: 45, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Update) },
+        Row { label: "App Manager", icon: 3, frames: 9, stat: Stat::None, act: Act::Manager },
+        Row { label: "System info", icon: 36, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
+        Row { label: "Battery info", icon: 33, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Battery) },
         Row { label: "Disk info", icon: 18, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Disk) },
-        Row { label: "Audio Volume", icon: 21, frames: 1, stat: Stat::Audio, act: Act::Audio },
-        Row { label: "LCD Backlight", icon: 8, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
-        Row { label: "LCD Timeout", icon: 8, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
-        Row { label: "Lock Screen", icon: 19, frames: 1, stat: Stat::None, act: Act::LockScreen },
-        Row { label: "Security", icon: 29, frames: 1, stat: Stat::None, act: Act::Sub(&SECURITY) },
-        Row { label: "Stealth mode", icon: 19, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
+        Row { label: "Audio Volume", icon: 39, frames: 1, stat: Stat::Audio, act: Act::Audio },
+        Row { label: "LCD Backlight", icon: 32, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
+        Row { label: "LCD Timeout", icon: 40, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
+        Row { label: "Lock Screen", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
+        Row { label: "Stealth mode", icon: 48, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
         WEB_KVM_ENTRY,
         Row { label: "HDMI Desktop", icon: 8, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
-        Row { label: "USB OTG Gadget", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
+        Row { label: "USB OTG Gadget", icon: 37, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
         Row { label: "Open M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
-        Row { label: "Reboot", icon: 20, frames: 1, stat: Stat::None, act: Act::Reboot },
-        Row { label: "Shutdown", icon: 20, frames: 1, stat: Stat::None, act: Act::Shutdown },
+        Row { label: "Reboot", icon: 26, frames: 1, stat: Stat::None, act: Act::Reboot },
+        Row { label: "Shutdown", icon: 41, frames: 1, stat: Stat::None, act: Act::Shutdown },
     ],
 };
 
@@ -693,6 +797,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::AutoLock => super::security::auto_lock_status(),
         Stat::LockAtBoot => super::security::lock_at_boot_status(),
         Stat::Security(item) => super::security::item_status(*item),
+        Stat::SecuritySummary(summary) => super::security::summary_status(*summary),
     }
 }
 
@@ -710,6 +815,8 @@ fn row_ends(stat: &Stat) -> (bool, bool) {
 pub fn dropdown_of(act: &Act) -> Option<super::dropdown::Choice> {
     match act {
         Act::LockMode => Some(super::dropdown::Choice::Unlock),
+        Act::SshLogin => Some(super::dropdown::Choice::Ssh),
+        Act::SudoMode => Some(super::dropdown::Choice::Sudo),
         _ => None,
     }
 }
@@ -729,7 +836,8 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
                 "Toggle"
             }
             Act::DesktopAudioSink => "Switch",
-            Act::LockMode => "Change",
+            Act::LockMode | Act::ChangePassword | Act::SshLogin | Act::SudoMode => "Change",
+            Act::Harden | Act::UndoHarden => "Open",
             // On `More...` it opens the picker rather than stepping on.
             Act::KbdLayout if cz::kbd_on_more() => "Search",
             Act::Audio => "Mute",
@@ -863,5 +971,28 @@ mod tests {
             );
         }
         assert!(matches!(BROWSER.rows[0].act, Act::Package(i) if i == CHAWAN));
+    }
+
+    #[test]
+    fn security_is_first_in_settings_and_every_security_menu_fits_on_one_screen() {
+        let max_visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS as usize;
+        assert_eq!(SETTINGS.rows[0].label, "Security");
+        assert!(matches!(SETTINGS.rows[0].act, Act::Sub(m) if std::ptr::eq(m, &SECURITY)));
+        for menu in [&SECURITY, &SECURITY_LOCK, &SECURITY_ACCESS, &SECURITY_PORTS, &SECURITY_HARDEN]
+        {
+            assert!(is_security_menu(menu), "{} should be tracked as security", menu.title);
+            assert!(
+                menu.rows.len() <= max_visible,
+                "{} has {} rows, exceeding {} visible rows",
+                menu.title,
+                menu.rows.len(),
+                max_visible
+            );
+        }
+        assert_eq!(menu_trail(&SECURITY), "> Settings > Security");
+        assert_eq!(menu_trail(&SECURITY_LOCK), "> Settings > Security > Device Lock");
+        assert_eq!(menu_trail(&SECURITY_ACCESS), "> Settings > Security > Login & Access");
+        assert_eq!(menu_trail(&SECURITY_PORTS), "> Settings > Security > Network & USB");
+        assert_eq!(menu_trail(&SECURITY_HARDEN), "> Settings > Security > Hardening");
     }
 }

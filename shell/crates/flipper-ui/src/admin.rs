@@ -1,6 +1,7 @@
 //! Foreground panel actions only. sudo invokes this executable as askpass when
 //! PAM wants a password. Background work continues to use sudo -n.
-//! No passwords in argv, the environment, the child command's stdin or logs.
+//! No passwords in argv, the environment or logs. The one password a child gets
+//! on stdin is a new login password, for the helper that sets it ([`Feed`]).
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
@@ -8,7 +9,9 @@ use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
+/// For secrets handed to [`run_fed`].
+pub use zeroize::Zeroizing;
 
 pub fn clear(text: &mut String) {
     text.zeroize();
@@ -35,6 +38,14 @@ pub enum Action {
     Rollback,
     Radio,
     Sim,
+    /// Settings > Security > Login Password.
+    Password,
+    /// Settings > Security > SSH.
+    Ssh,
+    /// Settings > Security > sudo.
+    Sudo,
+    /// Settings > Security > Harden.
+    Harden,
 }
 
 impl Action {
@@ -49,6 +60,10 @@ impl Action {
             Self::Rollback => ("Restore previous version", "Restore"),
             Self::Radio => ("Switch modem radio", "Apply"),
             Self::Sim => ("Switch SIM card", "Switch"),
+            Self::Password => ("Change login password", "Change"),
+            Self::Ssh => ("Change SSH login", "Apply"),
+            Self::Sudo => ("Change how sudo asks", "Apply"),
+            Self::Harden => ("Harden the device", "Apply"),
         }
     }
 }
@@ -59,6 +74,18 @@ struct Job {
     prompted: bool,
     refusal: Option<&'static str>,
     output: bool,
+    /// The password sudo is to get, already checked on the device: the panel does
+    /// not ask for it a second time. Given once; a second ask is refused.
+    answer: Option<Zeroizing<String>>,
+}
+
+/// What a job is given besides its arguments.
+#[derive(Default)]
+pub struct Feed {
+    /// The login password, for sudo to take without asking on the panel.
+    pub answer: Option<Zeroizing<String>>,
+    /// The child's stdin. Nothing else reads it: sudo asks through askpass.
+    pub stdin: Option<Zeroizing<Vec<u8>>>,
 }
 
 static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
@@ -174,17 +201,32 @@ pub fn poll() -> Option<Request> {
     let job = jobs.iter_mut().find(|j| j.pid == parent && j.refusal.is_none())?;
     job.output = false;
     let retry = std::mem::replace(&mut job.prompted, true);
-    Some(Request { socket, pid: parent, action: job.action, retry })
+    let mut request = Request { socket, pid: parent, action: job.action, retry };
+    if retry && job.answer.is_some() {
+        // The password given for it was not taken: nothing else is tried.
+        job.refusal = Some("Password not accepted.");
+        return None;
+    }
+    if let Some(mut answer) = job.answer.as_mut().map(|a| std::mem::take(&mut **a)) {
+        drop(jobs);
+        request.submit(&mut answer);
+        return None;
+    }
+    Some(request)
 }
 
 struct Running(u32);
 
 impl Running {
-    pub fn spawn(action: Action, cmd: &mut Command) -> io::Result<(Child, Self)> {
+    pub fn spawn(
+        action: Action,
+        cmd: &mut Command,
+        answer: Option<Zeroizing<String>>,
+    ) -> io::Result<(Child, Self)> {
         let mut jobs = JOBS.lock().unwrap();
         let child = cmd.spawn()?;
         let pid = child.id();
-        jobs.push(Job { pid, action, prompted: false, refusal: None, output: false });
+        jobs.push(Job { pid, action, prompted: false, refusal: None, output: false, answer });
         Ok((child, Self(pid)))
     }
 
@@ -221,6 +263,16 @@ impl Drop for Running {
 }
 
 pub fn run(action: Action, args: &[&str], log: impl FnMut(String)) -> Result<(), String> {
+    run_fed(action, args, Feed::default(), log)
+}
+
+/// [`run`], with a password for sudo and data for the child's stdin.
+pub fn run_fed(
+    action: Action,
+    args: &[&str],
+    feed: Feed,
+    log: impl FnMut(String),
+) -> Result<(), String> {
     let mut cmd = if unsafe { libc::geteuid() } == 0 {
         let mut cmd = Command::new(args[0]);
         cmd.args(&args[1..]);
@@ -240,7 +292,7 @@ pub fn run(action: Action, args: &[&str], log: impl FnMut(String)) -> Result<(),
         cmd
     };
     cmd.env("LC_ALL", "C");
-    run_logged(action, &mut cmd, log)
+    run_logged(action, &mut cmd, feed, log)
 }
 
 /// Read one of a child's pipes on a thread, a line at a time, onto a shared channel.
@@ -267,10 +319,12 @@ fn pump<R: std::io::Read + Send + 'static>(
 fn run_logged(
     action: Action,
     cmd: &mut Command,
+    feed: Feed,
     mut log: impl FnMut(String),
 ) -> Result<(), String> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (mut child, job) = Running::spawn(action, cmd)
+    let stdin = if feed.stdin.is_some() { Stdio::piped() } else { Stdio::null() };
+    cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut child, job) = Running::spawn(action, cmd, feed.answer)
         // Name the program. Without it a missing curl or an unavailable sudo reads
         // as "cannot start: No such file or directory (os error 2)" on a log screen
         // with no other context, which says nothing about what to install.
@@ -283,6 +337,12 @@ fn run_logged(
     let (tx, lines) = std::sync::mpsc::channel::<(bool, String)>();
     pump(child.stdout.take(), false, &tx);
     pump(child.stderr.take(), true, &tx);
+    // On a thread too: sudo may hold it unread until the password is taken.
+    if let (Some(mut pipe), Some(data)) = (child.stdin.take(), feed.stdin) {
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&data);
+        });
+    }
     // The loop below ends when every sender is gone, so this one cannot be held.
     drop(tx);
 
@@ -331,6 +391,7 @@ mod tests {
         let err = run_logged(
             crate::admin::Action::Install,
             &mut Command::new("definitely-not-a-program"),
+            Feed::default(),
             &mut log,
         )
         .expect_err("it cannot start");
@@ -370,7 +431,7 @@ mod auth_tests {
     fn cancellation_closes_the_pipe_and_suppresses_sudo_diagnostics() {
         let (socket, mut helper) = UnixStream::pair().unwrap();
         let (mut child, job) =
-            Running::spawn(Action::Install, &mut Command::new("/usr/bin/true")).unwrap();
+            Running::spawn(Action::Install, &mut Command::new("/usr/bin/true"), None).unwrap();
         let request = Request { socket, pid: job.0, action: Action::Install, retry: true };
         request.cancel();
         drop(request);

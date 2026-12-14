@@ -74,10 +74,19 @@ pub fn row_status(stat: &Stat) -> Option<String> {
                 super::security::Item::Sudo => "Asks password",
                 super::security::Item::Ssh => "Keys only",
                 super::security::Item::WebKvm => "USB / HTTPS + PIN",
-                super::security::Item::Usb => "NET",
             }
             .into(),
         ),
+        Stat::SecuritySummary(summary) if on() => Some(
+            match summary {
+                super::security::Summary::Lock => "Password, 5m",
+                super::security::Summary::Access => "Hardened",
+                super::security::Summary::Ports => "Web KVM + USB",
+                super::security::Summary::Harden => "Hardened",
+            }
+            .into(),
+        ),
+        Stat::UsbGadget if on() => Some("< NET >".into()),
         _ => None,
     }
 }
