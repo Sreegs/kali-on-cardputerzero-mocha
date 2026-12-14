@@ -252,6 +252,9 @@ export component Root inherits Window {
     // Nothing but the dialog: a sealed lock's lock screen shows no status, address,
     // menu or app around its banner.
     in property <bool> curtain;
+    // A plain panel behind a prompt and its dialog: a prompt over an app shows none of
+    // the shell's own screens, which the app has covered.
+    in property <bool> backdrop;
 
     // A dropdown open under the selected menu row, placed by `cz::dropdown`.
     in property <bool> drop_open;
@@ -528,6 +531,12 @@ export component Root inherits Window {
         arrow_pressed: root.arrow_pressed;
         head_card: root.menu_head_card;
         head_info: root.menu_head_info;
+    }
+
+    if root.backdrop: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: FlipperTheme.white;
     }
 
     if root.screen == Screen.text_input && root.kb_over == Screen.idle: StatusBar {

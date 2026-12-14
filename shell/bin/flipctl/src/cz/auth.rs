@@ -77,6 +77,8 @@ pub struct Panel<'a> {
     pub lock: &'a mut Lock,
     #[cfg(feature = "remote")]
     pub web: Option<&'a mut flipper_ui::remote::RemoteView>,
+    /// Over a hosted app: the prompt is shown on a plain panel.
+    pub backdrop: bool,
 }
 
 fn lines(text: &[&str]) -> ModelRc<slint::SharedString> {
@@ -93,6 +95,9 @@ impl Panel<'_> {
         self.input.swallow_wake_and_clear();
         self.backlight.touch(Instant::now());
         let full = Rect::new(0, 0, PANEL_W, PANEL_H);
+        // Over an app: a plain panel behind the prompt, not the menu the app was
+        // opened from.
+        screen.set_backdrop(self.backdrop);
         screen.set_modal_left("".into());
         screen.set_modal_right("".into());
         #[cfg(feature = "remote")]
@@ -271,6 +276,13 @@ impl Panel<'_> {
         if let Some(web) = self.web.as_mut() {
             use flipper_ui::FrameSink;
             web.commit(frame, full)?;
+        }
+        // The app's own frame follows; until it does, the panel stays plain. `public`
+        // is drawn again without the backdrop, so it is the shell's screen once more.
+        if self.backdrop {
+            screen.set_backdrop(false);
+            self.window.request_redraw();
+            render_into(self.window, public);
         }
         Ok(())
     }

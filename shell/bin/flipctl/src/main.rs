@@ -5309,8 +5309,29 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 || switcher.is_some()
                 || kb.is_some()
                 || (request.action == flipper_ui::admin::Action::Install && deps_detached);
+            // A hosted app in front may only be asked about the hardware it asked
+            // for itself; any other question belongs to a panel action left behind.
+            // Hardware is asked about only for the app in front: a process behind it
+            // must not borrow that app's place to put the question.
             #[cfg(feature = "wayland")]
-            let blocked = blocked || wl_front.is_some();
+            let over_app = wl_front.is_some();
+            #[cfg(feature = "wayland")]
+            let from_front = match request.action {
+                flipper_ui::admin::Action::Hardware { asker, .. } => wl_front
+                    .as_ref()
+                    .and_then(|front| wl_apps.iter().find(|a| &a.name == front))
+                    .map(|app| app.session.pid())
+                    .is_some_and(|front| {
+                        asker == front || flipper_ui::app::ancestors(asker).contains(&front)
+                    }),
+                _ => false,
+            };
+            #[cfg(not(feature = "wayland"))]
+            let from_front = false;
+            let hardware = matches!(request.action, flipper_ui::admin::Action::Hardware { .. });
+            let blocked = blocked || (hardware && !from_front);
+            #[cfg(feature = "wayland")]
+            let blocked = blocked || (over_app && !hardware);
             if let (false, Some(input), Some(sink)) = (blocked, input.as_mut(), sink.as_mut()) {
                 pending_input.clear();
                 pending_remote.clear();
@@ -5321,6 +5342,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     request.unavailable();
                     continue;
                 };
+                // An app that asks before its first frame has the starting spinner up,
+                // which is drawn over everything: the prompt goes over the app instead.
+                // The spinner comes back on the next turn if the app has still not drawn.
+                #[cfg(feature = "wayland")]
+                if app_starting {
+                    app_starting = false;
+                    screen.set_app_starting(false);
+                }
                 cz::auth::Panel {
                     screen: &screen,
                     window: &window,
@@ -5330,8 +5359,25 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     lock: &mut lock,
                     #[cfg(feature = "remote")]
                     web: web.as_mut(),
+                    #[cfg(feature = "wayland")]
+                    backdrop: over_app,
+                    #[cfg(not(feature = "wayland"))]
+                    backdrop: false,
                 }
                 .show(request, &mut frame)?;
+                // The prompt had the panel: the app's last frame is put back in full.
+                // `wl_drawn` stays: the app has drawn, and clearing it would have the
+                // ten-second check give its panel away before that frame is taken.
+                #[cfg(feature = "wayland")]
+                if over_app {
+                    wl_fresh = true;
+                    was_app_panel = true;
+                    // The time on the prompt is not the app's: it gets its ten seconds
+                    // to draw from now.
+                    if !wl_drawn {
+                        wl_since = Instant::now();
+                    }
+                }
             } else {
                 request.cancel();
             }
@@ -5371,10 +5417,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         lock.unseal(Instant::now());
                         cz.backlight.hold_dark(false);
                         cz.backlight.wake(Instant::now());
+                        // The app's last frame goes back up; `wl_drawn` stays, as after a
+                        // sudo prompt over it.
                         #[cfg(feature = "wayland")]
                         if wl_front.is_some() {
                             wl_fresh = true;
-                            wl_drawn = false;
                         }
                         // The panel had the prompt: all of it is drawn again.
                         was_app_panel = true;

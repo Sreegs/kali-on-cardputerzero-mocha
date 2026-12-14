@@ -20,6 +20,13 @@ const PREFIX: &str = "cz-askpass-";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
+    /// Lending hardware to an app: `what` names what is lent, and `asker` is the
+    /// process that asked. The shell asks only when that is the app in front, or one
+    /// of its own processes: the question is then that app's own.
+    Hardware {
+        what: &'static str,
+        asker: u32,
+    },
     Reboot,
     Shutdown,
     Install,
@@ -33,6 +40,7 @@ pub enum Action {
 impl Action {
     pub fn labels(self) -> (&'static str, &'static str) {
         match self {
+            Self::Hardware { what, .. } => (what, "Allow"),
             Self::Reboot => ("Reboot device", "Reboot"),
             Self::Shutdown => ("Shut down device", "Shut down"),
             Self::Install => ("Install packages", "Install"),

@@ -122,21 +122,39 @@ impl Resource {
         }
     }
 
-    fn hold(&self) -> Result<(), String> {
+    /// What the password prompt says is being lent, when sudo asks for one.
+    fn title(&self) -> &'static str {
         match self {
-            Resource::Mt7921 => root(&format!("{MT7921_COMMON}{HOLD}"), &[]),
+            Resource::Mt7921 => "Lend the Wi-Fi chip",
+            Resource::WifiMonitor(_) => "Lend Wi-Fi monitor mode",
+            Resource::Udc => "Lend the USB-C port",
+            Resource::Uac2 => "Lend USB audio",
+            Resource::Hid => "Lend USB keyboard and mouse",
+            Resource::BtHid => "Lend Bluetooth keyboard",
+            Resource::Usb(_) => "Lend a USB device",
+            Resource::UsbipShare(_) => "Share a USB device",
+            Resource::UsbipAttach(..) => "Attach a remote USB device",
+        }
+    }
+
+    /// Take it for `asker`, the process that asked: the password prompt, when sudo
+    /// wants one, is shown only over that app.
+    fn hold(&self, asker: u32) -> Result<(), String> {
+        let asked = |script: &str, args: &[&str]| root_asked(self.title(), asker, script, args);
+        match self {
+            Resource::Mt7921 => asked(&format!("{MT7921_COMMON}{HOLD}"), &[]),
             Resource::WifiMonitor(pid) => {
-                root(&format!("{MONITOR_COMMON}{MONITOR_HOLD}"), &[&pid.to_string()])
+                asked(&format!("{MONITOR_COMMON}{MONITOR_HOLD}"), &[&pid.to_string()])
             }
-            Resource::Udc => root(&format!("{UDC}{UDC_CHECK}{GADGET_STOP}{UDC_HOLD}"), &[]),
+            Resource::Udc => asked(&format!("{UDC}{UDC_CHECK}{GADGET_STOP}{UDC_HOLD}"), &[]),
             Resource::Uac2 => {
-                root(&format!("{UAC2}{UAC2_CHECK}{GADGET_STOP}{SERIAL}{UAC2_HOLD}"), &[])
+                asked(&format!("{UAC2}{UAC2_CHECK}{GADGET_STOP}{SERIAL}{UAC2_HOLD}"), &[])
             }
-            Resource::Hid => root(&format!("{HID}{GADGET_STOP}{SERIAL}{HID_HOLD}"), &[]),
-            Resource::BtHid => root(BT_HID_HOLD, &[]),
-            Resource::Usb(port) => root(&format!("{SOCKET}{USB_HOLD}"), &[port]),
-            Resource::UsbipShare(port) => root(&format!("{SOCKET}{SHARE_HOLD}"), &[port]),
-            Resource::UsbipAttach(host, busid) => root(ATTACH_HOLD, &[host, busid]),
+            Resource::Hid => asked(&format!("{HID}{GADGET_STOP}{SERIAL}{HID_HOLD}"), &[]),
+            Resource::BtHid => asked(BT_HID_HOLD, &[]),
+            Resource::Usb(port) => asked(&format!("{SOCKET}{USB_HOLD}"), &[port]),
+            Resource::UsbipShare(port) => asked(&format!("{SOCKET}{SHARE_HOLD}"), &[port]),
+            Resource::UsbipAttach(host, busid) => asked(ATTACH_HOLD, &[host, busid]),
         }
     }
 
@@ -677,6 +695,25 @@ fn root(script: &str, args: &[&str]) -> Result<(), String> {
     run(&mut cmd)
 }
 
+/// [`root`] for a hold: through the panel's sudo, which asks on the device for the
+/// password when sudo wants one, titled with what is lent. Without a password set
+/// up for sudo it runs as before. Giving back never asks: see [`release_hardware`].
+fn root_asked(title: &'static str, asker: u32, script: &str, args: &[&str]) -> Result<(), String> {
+    if unsafe { libc::geteuid() } == 0 {
+        return root(script, args);
+    }
+    let user = user_name().ok_or("no name for this user")?;
+    let mut argv = vec!["/bin/sh", "-c", script, "sh", &user];
+    argv.extend_from_slice(args);
+    let mut last = String::new();
+    let action = crate::admin::Action::Hardware { what: title, asker };
+    crate::admin::run(action, &argv, |line| last = line).map_err(
+        // The scripts say what went wrong on stdout; sudo's own refusals are put
+        // plainly by `admin`.
+        |why| if last.trim().is_empty() || last.starts_with("sudo:") { why } else { last },
+    )
+}
+
 /// Privileged cleanup accepts only canonical resource names. The caller cannot
 /// supply a script, device path, process ID or choice of user.
 pub fn release_hardware(name: &str) -> Result<(), String> {
@@ -801,7 +838,8 @@ fn handle(first: &str, rest: &[u8], mut stream: UnixStream) -> std::io::Result<(
         return reply(&mut stream, 409, "Conflict", &error(resource.busy()));
     }
     crate::logline!("claim          {name} taking");
-    if let Err(e) = resource.hold() {
+    let asker = peer(&stream).map_or(0, |cred| cred.pid as u32);
+    if let Err(e) = resource.hold(asker) {
         crate::logline!("claim          {name} hold: {e}");
         let _ = resource.release();
         OUT.lock().unwrap().remove(&lock);
@@ -834,6 +872,20 @@ fn handle(first: &str, rest: &[u8], mut stream: UnixStream) -> std::io::Result<(
 /// and in a network namespace of its own, since moving the phy into ours would lend it
 /// to everything here.
 fn borrower(stream: &UnixStream) -> Result<u32, &'static str> {
+    let cred = peer(stream).ok_or("who is asking is unknown")?;
+    if cred.uid != unsafe { libc::getuid() } {
+        return Err("only this user's apps can borrow the Wi-Fi");
+    }
+    let ns = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/net")).ok();
+    match (ns(&cred.pid.to_string()), ns("self")) {
+        (Some(theirs), Some(ours)) if theirs != ours => Ok(cred.pid as u32),
+        (Some(_), Some(_)) => Err("ask from a network namespace of your own"),
+        _ => Err("who is asking is unknown"),
+    }
+}
+
+/// The process at the other end of `stream`, as the kernel saw it connect.
+fn peer(stream: &UnixStream) -> Option<libc::ucred> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     let got = unsafe {
@@ -845,18 +897,7 @@ fn borrower(stream: &UnixStream) -> Result<u32, &'static str> {
             &mut len,
         )
     };
-    if got != 0 || cred.pid <= 0 {
-        return Err("who is asking is unknown");
-    }
-    if cred.uid != unsafe { libc::getuid() } {
-        return Err("only this user's apps can borrow the Wi-Fi");
-    }
-    let ns = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/net")).ok();
-    match (ns(&cred.pid.to_string()), ns("self")) {
-        (Some(theirs), Some(ours)) if theirs != ours => Ok(cred.pid as u32),
-        (Some(_), Some(_)) => Err("ask from a network namespace of your own"),
-        _ => Err("who is asking is unknown"),
-    }
+    (got == 0 && cred.pid > 0).then_some(cred)
 }
 
 pub(crate) fn error(why: &str) -> String {

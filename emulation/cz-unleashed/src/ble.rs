@@ -401,7 +401,9 @@ impl RadioClaim {
             .unwrap_or_else(|| format!("/run/user/{uid}/flipctl.sock"));
         if Path::new(&flip_sock).exists() {
             if let Ok(mut s) = UnixStream::connect(&flip_sock) {
-                let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
+                // The answer can wait for the password, when sudo asks for one: the
+                // panel gives it two minutes.
+                let _ = s.set_read_timeout(Some(Duration::from_secs(140)));
                 let _ = s.set_write_timeout(Some(Duration::from_secs(6)));
                 let req =
                     b"POST /claim/bt-hid HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n";
