@@ -44,6 +44,19 @@ Open `Settings -> Security`. Four submenus show the state of the device and open
 - **`Network & USB`**: toggles **`Stealth mode`**, opens **`Web KVM`**, and cycles **`USB Gadget`**.
 - **`Hardening`**: opens **`Harden`** (all drop-box changes in one step) and **`Undo Harden`** (the image defaults).
 
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="media/screen-security.png" width="380" alt="Security menu showing Device Lock, Login and Access, Network and USB, and Hardening" /><br />
+      <sub><b><code>Settings -&gt; Security</code></b>: status of the lock, account access, network and USB ports, and hardening</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="media/screen-device-unlock.png" width="380" alt="Device locked login password prompt" /><br />
+      <sub><b><code>Device locked</code></b>: login password prompt with <code>Alt</code> to peek and wait times after wrong guesses</sub>
+    </td>
+  </tr>
+</table>
+
 - **To lock the device**: hold **`Tab`** for `1.2s` from any screen. The lock screen shows `Device Locked`, `Press TAB or ENTER`, `to unlock`. Then the panel goes dark.
 - **`Device Lock -> Unlock With`**: press **OK** to open the list. Select an option, then press **OK** again.
   - **`TAB or ENTER`** (the default): **`Tab`**, **`Enter`**, or the **`Unlock`** soft key unlocks the device. This option stops key presses by accident, for example in a bag. It does not stop a person.

@@ -35,6 +35,11 @@ The Web KVM is off by default. A PIN protects it. [Stealth Mode and Web KVM](sec
 4. For [HTTPS](#https-and-sudo), open `https://10.55.0.1:8899/` over USB or `https://<device-ip>:8899/` over LAN. With HTTPS off, use `http://` on a trusted connection.
 5. Enter the PIN.
 
+<p align="center">
+  <img src="media/screen-web-kvm-menu.png" width="380" alt="Web KVM menu on the 1.9-inch screen showing Mode, PIN, New PIN, Regenerate PIN, and HTTPS" /><br />
+  <sub><b><code>Network -&gt; Web KVM (:8899)</code></b>: select <code>USB</code> or <code>LAN</code>, read or rotate the PIN, and turn on <code>HTTPS</code></sub>
+</p>
+
 The top bar has the three pages, a `Full screen` button, and `Log out`. `Log out` ends the login in this browser only. On a phone, the labels change to icons, so that each button stays large enough to tap.
 
 ## HTTPS and sudo

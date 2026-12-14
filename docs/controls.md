@@ -54,6 +54,29 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   cz-ui-mode status           # Show which screen is active, Stealth Mode, and Web KVM status
   ```
 
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="media/screen-settings.png" width="380" alt="Settings menu showing six categories on one screen" /><br />
+      <sub><b><code>Settings</code></b>: six categories fit on one screen without scrolling</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="media/screen-disk-info.png" width="380" alt="Disk info page showing microSD size, Kali Root, Boot, and Dual-Boot Stock OS partitions" /><br />
+      <sub><b><code>Disk info</code></b>: microSD capacity plus <code>Kali Root</code>, <code>Boot</code>, and Dual-Boot <code>Stock OS</code> partitions</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="media/screen-cz-help.png" width="380" alt="Documentation rendered inside Chawan through cgi-bin:cz-help" /><br />
+      <sub><b><code>Help</code> (<code>cgi-bin:cz-help</code>)</b>: repository Markdown documentation rendered in Chawan</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="media/screen-about.png" width="380" alt="About page showing version, commit, licenses, and QR button" /><br />
+      <sub><b><code>About</code></b>: build version, commit, licenses, and a repository QR link</sub>
+    </td>
+  </tr>
+</table>
+
 ## How to Use `App Manager` & the Two App Stores
 
 All installed apps appear together in **`Menu -> Apps`**, sorted into category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`). Both this list and **App Manager → Installed** show a badge on the right for bundles named `*.fap.AppImage` (`f1`), M5 apps (`m5`), and scripts with a runtime (`py`, `sh`).

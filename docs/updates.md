@@ -13,3 +13,8 @@ You do not need to clone this repository or re-flash your microSD card to update
   sudo cz-ota rollback                                # Revert to the previous backed-up version
   sudo cz-ota install ~/kali-cz-ota-v*.tar.xz         # Offline install (with ota-manifest.json + .sig)
   ```
+
+<p align="center">
+  <img src="media/screen-ota-update.png" width="380" alt="Update Kali CZ screen showing installed version, available signed release, and Rollback and Update buttons" /><br />
+  <sub><b><code>Update Kali CZ</code></b>: installed and rollback versions, signed release notes, and one-key update or rollback</sub>
+</p>

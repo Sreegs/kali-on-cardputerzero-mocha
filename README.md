@@ -192,6 +192,16 @@ Download `kali-cardputerzero-arm64.img.xz` from the [latest release](https://git
       <sub><b>Update Kali CZ (<code>cz-ota</code>)</b>: Ed25519-signed GitHub Release updates + rollback</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/media/screen-settings.png" width="380" alt="Six-category Settings menu on the 1.9-inch screen" /><br />
+      <sub><b><code>Settings</code> Hub</b>: six categories on one screen, with Dual-Boot disk info, browser help, and build notices</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/media/screen-security.png" width="380" alt="Security menu showing Device Lock, Login and Access, Network and USB, and Hardening" /><br />
+      <sub><b><code>Security</code> &amp; Hardening</b>: password lock, SSH keys only, password-gated <code>sudo</code>, and one-step drop-box hardening</sub>
+    </td>
+  </tr>
 </table>
 
 The physical keymap, every menu, and the two app stores are in [Controls, Menus and App Stores](docs/controls.md).
