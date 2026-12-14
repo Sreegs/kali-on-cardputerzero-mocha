@@ -8,7 +8,7 @@
 #   sudo cz-ota install <bundle.tar.xz> [...]      Offline / USB-C bundle install
 #   sudo cz-ota rollback                           Revert to previous backed-up version
 #
-# UI protocol flags (used by czctl Settings -> Update Kali CZ):
+# UI protocol flags (used by czctl Settings -> Apps & Updates -> Update Kali CZ):
 #   cz-ota --list --every [--all]
 #   sudo cz-ota --progress [--every] [--force] [--from-ui] <build_num>
 #   sudo cz-ota --rollback [--from-ui]
@@ -1055,7 +1055,7 @@ mb = int(top.get("size_bytes", 0)) / 1048576.0
 print(f"Available : {top['version']} ({top.get('commit','')[:7]}, build {top['build_num']}, {mb:.1f} MB)")
 for n in top.get("notes") or []:
     print(f"  - {plain(n)}")
-print("Run 'sudo cz-ota update' (or open Settings -> Update Kali CZ) to install.")
+print("Run 'sudo cz-ota update' (or open Settings -> Apps & Updates -> Update Kali CZ) to install.")
 PY
         ;;
     update)

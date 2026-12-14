@@ -819,7 +819,7 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/xdg/mimeapps.list" \
     "$PAYLOAD/etc/xdg/mimeapps.list"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/ov-config.yaml" \
     "$PAYLOAD/etc/czctl/ov-config.yaml"
-# Chawan and tealdeer are extra packages, from Settings > Extra Packages:
+# Chawan and tealdeer are extra packages, from Settings > Apps & Updates > Extra Packages:
 # their settings, start page and search/help helpers come here for when they are installed.
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/tealdeer/config.toml" \
     "$PAYLOAD/etc/czctl/tealdeer/config.toml"

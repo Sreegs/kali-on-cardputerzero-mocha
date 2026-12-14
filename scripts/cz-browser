@@ -37,7 +37,7 @@ if [ "${1:-}" = "--settings" ]; then
     conf="$conf_dir/config.toml"
     [ -f "$conf" ] || [ ! -f "$HOME/.chawan/config.toml" ] || conf="$HOME/.chawan/config.toml"
     [ -z "${CHA_DIR:-}" ] || conf="$CHA_DIR/config.toml"
-    # The editor from Settings > Text Editor (~/.selected_editor, which
+    # The editor from Settings > Input & Editor > Text Editor (~/.selected_editor, which
     # sensible-editor reads). With no choice yet, the system editor: sensible-editor
     # would first ask the user to pick one. VISUAL and EDITOR can carry options,
     # so they are split on purpose.

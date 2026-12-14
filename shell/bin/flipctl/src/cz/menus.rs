@@ -42,11 +42,53 @@ pub fn chevrons_of(status: &str) -> (i32, String) {
     }
 }
 
+/// Fit a breadcrumb trail (`> A > B > C`) within the panel's horizontal margin,
+/// eliding leading ancestors with `...` (and right-truncating an oversized leaf)
+/// only when a deep or extra-long trail would otherwise clip.
+pub fn fit_trail(parts: &[&str]) -> String {
+    let parts: Vec<&str> = parts
+        .iter()
+        .flat_map(|s| s.split(" > "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    let room = i32::from(flipper_ui::PANEL_W) - 2 * flipper_ui::theme::metric::MARGIN_H;
+    let full = format!("> {}", parts.join(" > "));
+    if flipper_ui::font::tw(&full) <= room {
+        return full;
+    }
+    for skip in 1..parts.len() {
+        let trimmed = format!("> ... > {}", parts[skip..].join(" > "));
+        if flipper_ui::font::tw(&trimmed) <= room {
+            return trimmed;
+        }
+    }
+    let last = parts.last().copied().unwrap_or_default();
+    let solo = format!("> {last}");
+    if flipper_ui::font::tw(&solo) <= room {
+        return solo;
+    }
+    let prefix = if parts.len() > 1 { "> ... > " } else { "> " };
+    let mut chars: Vec<char> = last.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let stem: String = chars.iter().collect();
+        let cand = format!("{prefix}{stem}...");
+        if flipper_ui::font::tw(&cand) <= room {
+            return cand;
+        }
+    }
+    "...".into()
+}
+
 pub fn crumb(stack: &[(&'static Menu, i32, i32)], leaf: &str) -> String {
     let mut parts: Vec<&str> =
         stack.iter().map(|(m, _, _)| m.title).filter(|t| !t.is_empty()).collect();
     parts.push(leaf);
-    format!("> {}", parts.join(" > "))
+    fit_trail(&parts)
 }
 
 /// Full breadcrumb trail along an active navigation stack, e.g.
@@ -54,11 +96,7 @@ pub fn crumb(stack: &[(&'static Menu, i32, i32)], leaf: &str) -> String {
 pub fn stack_trail(stack: &[(&'static Menu, i32, i32)]) -> String {
     let parts: Vec<&str> =
         stack.iter().map(|(m, _, _)| m.title).filter(|t| !t.is_empty()).collect();
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!("> {}", parts.join(" > "))
-    }
+    fit_trail(&parts)
 }
 
 /// Canonical breadcrumb trail from `MAIN` down to `menu`, e.g.
@@ -81,9 +119,9 @@ pub fn menu_trail(menu: &'static Menu) -> String {
     }
     let mut parts = Vec::new();
     if menu.title.is_empty() || !path(&MAIN, menu, &mut parts) {
-        return if menu.title.is_empty() { String::new() } else { format!("> {}", menu.title) };
+        return if menu.title.is_empty() { String::new() } else { fit_trail(&[menu.title]) };
     }
-    format!("> {}", parts.join(" > "))
+    fit_trail(&parts)
 }
 
 pub fn can_host_apps() -> bool {
@@ -293,6 +331,8 @@ pub enum Act {
     Sharing,
     CapUart,
     SearchEngine,
+    /// Open the commit-matched documentation tree in Chawan (`cz-browser`).
+    HelpDocs,
     /// A row of the Text Editor menu: select the editor, or offer to install it.
     Editor(usize),
     /// Offer to install `packages::PACKAGES[i]`. Installed, it does nothing.
@@ -308,6 +348,7 @@ pub enum Act {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Detail {
     System,
+    About,
     Desktop,
     Ethernet,
     Routing,
@@ -323,6 +364,7 @@ impl Detail {
     pub fn title(self) -> &'static str {
         match self {
             Detail::System => "System info",
+            Detail::About => "About",
             Detail::Desktop => "Desktop info",
             Detail::Ethernet => "Ethernet",
             Detail::Routing => "Routing info",
@@ -662,32 +704,80 @@ pub fn card_menu(title: &str) -> Option<&'static Menu> {
         .find(|menu| menu.title == title)
 }
 
+/// Display brightness/timeout, speaker volume, theme, and Flipper app scaling
+/// (`Settings -> Display & Sound`).
+#[rustfmt::skip]
+pub static SETTINGS_DISPLAY: Menu = Menu {
+    title: "Display & Sound",
+    rows: &[
+        Row { label: "LCD Backlight", icon: 32, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
+        Row { label: "LCD Timeout", icon: 40, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
+        Row { label: "Audio Volume", icon: 39, frames: 1, stat: Stat::Audio, act: Act::Audio },
+        Row { label: "UI Theme", icon: 32, frames: 1, stat: Stat::Theme, act: Act::Theme },
+        Row { label: "App Scaling", icon: 32, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
+    ],
+};
+
+/// External USB keyboard layout and default terminal text editor
+/// (`Settings -> Input & Editor`).
+#[rustfmt::skip]
+pub static SETTINGS_INPUT: Menu = Menu {
+    title: "Input & Editor",
+    rows: &[
+        Row { label: "Ext. Kbd Layout", icon: 38, frames: 1, stat: Stat::KbdLayout, act: Act::KbdLayout },
+        Row { label: "Text Editor", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
+    ],
+};
+
+/// Installed app management, optional CLI package sets, and signed OTA updates
+/// (`Settings -> Apps & Updates`).
+#[rustfmt::skip]
+pub static SETTINGS_APPS: Menu = Menu {
+    title: "Apps & Updates",
+    rows: &[
+        Row { label: "App Manager", icon: 3, frames: 9, stat: Stat::None, act: Act::Manager },
+        Row { label: "Extra Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::Sub(&PACKAGES) },
+        Row { label: "Update Kali CZ", icon: 45, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Update) },
+    ],
+};
+
+/// Hardware/OS telemetry, battery health, storage usage, online help, and edition credits
+/// (`Settings -> System Info`).
+#[rustfmt::skip]
+pub static SETTINGS_INFO: Menu = Menu {
+    title: "System Info",
+    rows: &[
+        Row { label: "System info", icon: 35, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
+        Row { label: "Battery info", icon: 33, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Battery) },
+        Row { label: "Disk info", icon: 18, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Disk) },
+        Row { label: "Help", icon: 10, frames: 1, stat: Stat::None, act: Act::HelpDocs },
+        Row { label: "About", icon: 36, frames: 1, stat: Stat::None, act: Act::Detail(Detail::About) },
+    ],
+};
+
+/// Immediate screen lock and power controls (`Settings -> Power`).
+#[rustfmt::skip]
+pub static SETTINGS_POWER: Menu = Menu {
+    title: "Power",
+    rows: &[
+        Row { label: "Lock Screen", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
+        Row { label: "Reboot", icon: 26, frames: 1, stat: Stat::None, act: Act::Reboot },
+        Row { label: "Shutdown", icon: 41, frames: 1, stat: Stat::None, act: Act::Shutdown },
+    ],
+};
+
+/// Top-level `Settings` hub: six focused categories fitting on the 6-row viewport
+/// without scrolling.
 #[rustfmt::skip]
 pub static SETTINGS: Menu = Menu {
     title: "Settings",
     rows: &[
+        Row { label: "Display & Sound", icon: 32, frames: 1, stat: Stat::None, act: Act::Sub(&SETTINGS_DISPLAY) },
+        Row { label: "Input & Editor", icon: 38, frames: 1, stat: Stat::None, act: Act::Sub(&SETTINGS_INPUT) },
+        Row { label: "Apps & Updates", icon: 3, frames: 9, stat: Stat::None, act: Act::Sub(&SETTINGS_APPS) },
         Row { label: "Security", icon: 46, frames: 1, stat: Stat::None, act: Act::Sub(&SECURITY) },
-        Row { label: "UI Theme", icon: 32, frames: 1, stat: Stat::Theme, act: Act::Theme },
-        Row { label: "App Scaling", icon: 32, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
-        Row { label: "Ext. Kbd Layout", icon: 38, frames: 1, stat: Stat::KbdLayout, act: Act::KbdLayout },
-        Row { label: "Text Editor", icon: 16, frames: 1, stat: Stat::TextEditor, act: Act::Sub(&EDITORS) },
-        Row { label: "Extra Packages", icon: 4, frames: 10, stat: Stat::None, act: Act::Sub(&PACKAGES) },
-        Row { label: "Update Kali CZ", icon: 45, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Update) },
-        Row { label: "App Manager", icon: 3, frames: 9, stat: Stat::None, act: Act::Manager },
-        Row { label: "System info", icon: 36, frames: 1, stat: Stat::None, act: Act::Detail(Detail::System) },
-        Row { label: "Battery info", icon: 33, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Battery) },
-        Row { label: "Disk info", icon: 18, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Disk) },
-        Row { label: "Audio Volume", icon: 39, frames: 1, stat: Stat::Audio, act: Act::Audio },
-        Row { label: "LCD Backlight", icon: 32, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
-        Row { label: "LCD Timeout", icon: 40, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
-        Row { label: "Lock Screen", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
-        Row { label: "Stealth mode", icon: 48, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
-        WEB_KVM_ENTRY,
-        Row { label: "HDMI Desktop", icon: 8, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
-        Row { label: "USB OTG Gadget", icon: 37, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
-        Row { label: "Open M5 Launcher", icon: 2, frames: 1, stat: Stat::None, act: Act::FbApp { prog: "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch", args: &[], check_bin: Some("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch") } },
-        Row { label: "Reboot", icon: 26, frames: 1, stat: Stat::None, act: Act::Reboot },
-        Row { label: "Shutdown", icon: 41, frames: 1, stat: Stat::None, act: Act::Shutdown },
+        Row { label: "System Info", icon: 36, frames: 1, stat: Stat::None, act: Act::Sub(&SETTINGS_INFO) },
+        Row { label: "Power", icon: 41, frames: 1, stat: Stat::None, act: Act::Sub(&SETTINGS_POWER) },
     ],
 };
 
@@ -906,8 +996,8 @@ mod tests {
     }
 
     #[test]
-    fn network_and_settings_open_the_same_web_kvm_menu() {
-        for parent in [&NETWORK, &SETTINGS] {
+    fn network_and_security_open_the_same_web_kvm_menu() {
+        for parent in [&NETWORK, &SECURITY_PORTS] {
             let mut entries = parent.rows.iter().filter(|row| row.label.starts_with("Web KVM"));
             let row = entries.next().unwrap();
             assert!(matches!(row.act, Act::Sub(menu) if std::ptr::eq(menu, &WEB_KVM)));
@@ -974,10 +1064,36 @@ mod tests {
     }
 
     #[test]
-    fn security_is_first_in_settings_and_every_security_menu_fits_on_one_screen() {
+    fn settings_and_all_its_submenus_fit_on_one_screen() {
         let max_visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS as usize;
-        assert_eq!(SETTINGS.rows[0].label, "Security");
-        assert!(matches!(SETTINGS.rows[0].act, Act::Sub(m) if std::ptr::eq(m, &SECURITY)));
+        assert_eq!(
+            SETTINGS.rows.iter().map(|r| r.label).collect::<Vec<_>>(),
+            [
+                "Display & Sound",
+                "Input & Editor",
+                "Apps & Updates",
+                "Security",
+                "System Info",
+                "Power",
+            ]
+        );
+        for menu in [
+            &SETTINGS,
+            &SETTINGS_DISPLAY,
+            &SETTINGS_INPUT,
+            &SETTINGS_APPS,
+            &SECURITY,
+            &SETTINGS_INFO,
+            &SETTINGS_POWER,
+        ] {
+            assert!(
+                menu.rows.len() <= max_visible,
+                "{} has {} rows, exceeding {} visible rows",
+                menu.title,
+                menu.rows.len(),
+                max_visible
+            );
+        }
         for menu in [&SECURITY, &SECURITY_LOCK, &SECURITY_ACCESS, &SECURITY_PORTS, &SECURITY_HARDEN]
         {
             assert!(is_security_menu(menu), "{} should be tracked as security", menu.title);
@@ -989,10 +1105,58 @@ mod tests {
                 max_visible
             );
         }
+        assert_eq!(menu_trail(&SETTINGS_DISPLAY), "> Settings > Display & Sound");
+        assert_eq!(menu_trail(&SETTINGS_INPUT), "> Settings > Input & Editor");
+        assert_eq!(menu_trail(&SETTINGS_APPS), "> Settings > Apps & Updates");
         assert_eq!(menu_trail(&SECURITY), "> Settings > Security");
         assert_eq!(menu_trail(&SECURITY_LOCK), "> Settings > Security > Device Lock");
         assert_eq!(menu_trail(&SECURITY_ACCESS), "> Settings > Security > Login & Access");
         assert_eq!(menu_trail(&SECURITY_PORTS), "> Settings > Security > Network & USB");
         assert_eq!(menu_trail(&SECURITY_HARDEN), "> Settings > Security > Hardening");
+        assert_eq!(menu_trail(&SETTINGS_INFO), "> Settings > System Info");
+        assert_eq!(menu_trail(&SETTINGS_POWER), "> Settings > Power");
+        assert!(
+            SETTINGS_INFO
+                .rows
+                .iter()
+                .any(|r| r.label == "Help" && matches!(r.act, Act::HelpDocs))
+        );
+        assert!(
+            SETTINGS_INFO
+                .rows
+                .iter()
+                .any(|r| r.label == "About" && matches!(r.act, Act::Detail(Detail::About)))
+        );
+    }
+
+    #[test]
+    fn fit_trail_keeps_short_trails_and_elides_overflowing_ancestors() {
+        let room = i32::from(flipper_ui::PANEL_W) - 2 * flipper_ui::theme::metric::MARGIN_H;
+        let normal = fit_trail(&["Settings", "System Info", "About"]);
+        assert_eq!(normal, "> Settings > System Info > About");
+        assert!(flipper_ui::font::tw(&normal) <= room);
+
+        let deep = fit_trail(&[
+            "Settings",
+            "Apps & Updates",
+            "App Manager",
+            "Flipper Zero Unleashed Community Edition Extra Long Name",
+        ]);
+        assert!(flipper_ui::font::tw(&deep) <= room, "trail exceeded {room}px: {deep}");
+        assert!(deep.ends_with("Flipper Zero Unleashed Community Edition Extra Long Name"));
+
+        let compound = fit_trail(&[
+            "Settings > System Info",
+            "System info > Software Revisions",
+        ]);
+        assert!(flipper_ui::font::tw(&compound) <= room, "compound exceeded {room}px: {compound}");
+        assert!(compound.ends_with("Software Revisions"));
+
+        let huge_leaf = fit_trail(&[
+            "Settings",
+            "A Very Long Application Title That Exceeds The Three Hundred Pixel Breadcrumb Margin By Itself",
+        ]);
+        assert!(flipper_ui::font::tw(&huge_leaf) <= room, "leaf exceeded {room}px: {huge_leaf}");
+        assert!(huge_leaf.ends_with("..."));
     }
 }

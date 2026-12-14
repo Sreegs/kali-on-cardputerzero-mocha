@@ -28,8 +28,8 @@ if [ -x /usr/bin/cz-ov ]; then
     alias ovl='cz-ov --log'
 fi
 
-# A command from Settings > Extra Packages that is not installed: say where to
-# get it. Debian's command-not-found, when installed, takes over.
+# A command from Settings > Apps & Updates > Extra Packages that is not installed:
+# say where to get it. Debian's command-not-found, when installed, takes over.
 _cz_extra_pkg() {
     case $1 in
         cha) echo "Web Browser|chawan" ;;
@@ -51,7 +51,7 @@ _cz_not_found() {
         bat) [ -x /usr/bin/batcat ] && { echo "bat is named batcat here." >&2; return; } ;;
     esac
     _cz_set=$(_cz_extra_pkg "$1") || return
-    printf 'To get it, open Settings > Extra Packages\n> %s, or run:\n  sudo apt install %s\n' \
+    printf 'To get it, open Settings > Apps & Updates\n> Extra Packages > %s, or run:\n  sudo apt install %s\n' \
         "${_cz_set%%|*}" "${_cz_set#*|}" >&2
     unset _cz_set
 }

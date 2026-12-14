@@ -256,7 +256,7 @@ jobs:
             echo "sha256sum -c kali-cardputerzero-arm64.img.xz.sha256"
             echo "xzcat kali-cardputerzero-arm64.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync"
             echo ""
-            echo "# On-device OTA update (or Menu -> Settings -> Update Kali CZ):"
+            echo "# On-device OTA update (or Menu -> Settings -> Apps & Updates -> Update Kali CZ):"
             echo "sudo cz-ota update"
             echo '```'
             echo "*(Default login: \`kali\` / \`kali\`; Web KVM on \`:8899\` is off by default and PIN-protected when enabled in \`Network -> Web KVM -> Mode\`; see \`README.md\` for Stealth Mode, Dual-Boot, OTA, USB OTG Arsenal, HDMI desktop, and external Wi-Fi usage.)*"

@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # The text editor for programs that read EDITOR and VISUAL (sudoedit,
-# systemctl edit, and more): the choice from Settings > Text Editor in the
+# systemctl edit, and more): the choice from Settings > Input & Editor > Text Editor in the
 # Flipper UI, which is kept in ~/.selected_editor as Debian's select-editor
 # writes it. With no choice, the system editor (vim). An EDITOR or VISUAL that
 # the user sets stays.

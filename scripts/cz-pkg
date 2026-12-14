@@ -1,6 +1,7 @@
 #!/bin/sh
 # cz-pkg — install software that the system does not need, in a terminal. The
-# Flipper UI runs it from Settings > Extra Packages, Settings > Text Editor, and
+# Flipper UI runs it from Settings > Apps & Updates > Extra Packages,
+# Settings > Input & Editor > Text Editor, and
 # the menus that need a package, such as Web Browser > Install Browser.
 #
 #   cz-pkg install NAME PACKAGE...

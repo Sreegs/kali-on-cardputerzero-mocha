@@ -213,7 +213,7 @@ case "$cmd" in
         if command -v mousepad >/dev/null 2>&1; then
             sway_exec exec "/usr/bin/mousepad" || exec /usr/bin/mousepad
         elif command -v foot >/dev/null 2>&1; then
-            # The editor from Settings > Text Editor; with no choice, the system one.
+            # The editor from Settings > Input & Editor > Text Editor; with no choice, the system one.
             ed=editor
             [ ! -r "$HOME/.selected_editor" ] || ed=sensible-editor
             sway_exec exec "/usr/bin/foot -c /etc/czctl/desktop/foot.ini $ed" || \

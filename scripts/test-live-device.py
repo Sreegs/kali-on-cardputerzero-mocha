@@ -471,7 +471,7 @@ def stage_shell_ipc_and_renders() -> None:
                 break
             theme_hashes.add(hashlib.sha256(data).hexdigest())
 
-        for scr in ("main", "kali", "network", "settings", "manager", "system"):
+        for scr in ("main", "kali", "network", "settings", "settings-info", "about", "disk", "manager", "system"):
             out_png = os.path.join(td, f"{scr}.png")
             r = subprocess.run(["/usr/bin/czctl", "--png", out_png, "--screen", scr], capture_output=True, text=True, timeout=20)
             if r.returncode != 0 or not os.path.isfile(out_png):
@@ -486,7 +486,7 @@ def stage_shell_ipc_and_renders() -> None:
         check(
             st,
             all_png_ok and len(theme_hashes) == 3,
-            "Headless 320x170 PNG renders succeeded across 7 screens and 3 distinct themes",
+            "Headless 320x170 PNG renders succeeded across 10 screens and 3 distinct themes",
             f"PNG render check failed (ok={all_png_ok}, distinct_themes={len(theme_hashes)})",
         )
 

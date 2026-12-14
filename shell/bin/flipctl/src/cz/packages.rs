@@ -1,4 +1,4 @@
-//! Extra Packages (Settings > Extra Packages): software that the system does not
+//! Extra Packages (Settings > Apps & Updates > Extra Packages): software that the system does not
 //! need, for users who want it. A set installs with `cz-pkg`, in a terminal,
 //! after the user agrees. The menus that need a set offer it too, such as
 //! Install Browser in the Web Browser menu, and the shell names the set when one

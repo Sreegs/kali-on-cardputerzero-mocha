@@ -608,6 +608,7 @@ mod detail {
         Modem(Box<ModemScreen>),
         Update(Box<UpdateScreen>),
         Revisions(sysinfo::Install),
+        About(AboutInfo),
         Sharing(Watch<crate::cz::net_share::Snap>),
     }
 
@@ -1343,6 +1344,7 @@ mod detail {
                 Detail::Modem => Live::modem(super::demo::modem_key(&[], 0)),
                 Detail::Update => Live::Update(Box::new(UpdateScreen::open())),
                 Detail::Revisions => Live::Revisions(sysinfo::install()),
+                Detail::About => Live::About(AboutInfo::load()),
                 Detail::Sharing => Live::Sharing(crate::cz::net_share::watch()),
             }
         }
@@ -1360,7 +1362,7 @@ mod detail {
                     p.collect();
                     p.dirty.replace(false)
                 }
-                Live::Revisions(_) => false,
+                Live::Revisions(_) | Live::About(_) => false,
                 Live::Sharing(w) => w.take_dirty(),
             }
         }
@@ -1377,6 +1379,7 @@ mod detail {
                 Live::Modem(m) => m.rows(),
                 Live::Update(p) => update_rows(p),
                 Live::Revisions(i) => joined(revisions_sections(i)),
+                Live::About(a) => joined(about_sections(a)),
                 Live::Sharing(w) => crate::cz::net_share::rows(&w.get()),
             }
         }
@@ -1406,7 +1409,7 @@ mod detail {
                     let revisions = if w.get().install.is_empty() { "" } else { "Revisions" };
                     ["Back", revisions, "", "QR", self.next_stop(offset).map_or("", |s| s.1)]
                 }
-                Live::Revisions(_) => {
+                Live::Revisions(_) | Live::About(_) => {
                     ["Back", "", "", "QR", self.next_stop(offset).map_or("", |s| s.1)]
                 }
                 Live::Desktop(_) => ["Back", "", "", "", "Input"],
@@ -1421,6 +1424,7 @@ mod detail {
             match self {
                 Live::System(w) => Some(system_qr(&w.get())),
                 Live::Revisions(i) => Some(revisions_qr(i)),
+                Live::About(a) => Some(about_qr(a)),
                 Live::Sharing(w) => crate::cz::net_share::qr_lines(&w.get()),
                 _ => None,
             }
@@ -1441,6 +1445,7 @@ mod detail {
             let sections = match self {
                 Live::System(w) => system_sections(&w.get()),
                 Live::Revisions(i) => revisions_sections(i),
+                Live::About(a) => about_sections(a),
                 _ => return None,
             };
             let sections: Vec<_> =
@@ -2207,6 +2212,163 @@ mod detail {
         }
         out
     }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct AboutInfo {
+        pub version: String,
+        pub commit: String,
+        pub channel: String,
+        pub built: String,
+    }
+
+    impl AboutInfo {
+        pub fn load() -> Self {
+            let text = std::fs::read_to_string("/etc/cz-release").unwrap_or_default();
+            Self::from_cz_release(&text)
+        }
+
+        pub fn from_cz_release(text: &str) -> Self {
+            let field = |key: &str| -> Option<String> {
+                text.lines().find_map(|line| {
+                    let rest = line.trim().strip_prefix(key)?.strip_prefix('=')?;
+                    let val = rest.trim().trim_matches(['"', '\'']).trim();
+                    (!val.is_empty()).then(|| val.to_string())
+                })
+            };
+            let version = field("CZ_VERSION").unwrap_or_default();
+            let commit = field("CZ_COMMIT")
+                .filter(|c| c != "unknown")
+                .unwrap_or_else(|| COMMIT.to_string());
+            let channel = field("CZ_CHANNEL").unwrap_or_default();
+            let built = field("CZ_BUILD_DATE")
+                .map(|d| {
+                    let short: String = d.replacen('T', " ", 1).chars().take(16).collect();
+                    if d.ends_with('Z') && short.len() == 16 {
+                        format!("{short} UTC")
+                    } else {
+                        short
+                    }
+                })
+                .unwrap_or_default();
+            Self { version, commit, channel, built }
+        }
+
+        pub fn docs_url(&self) -> String {
+            let clean = self.commit.trim().trim_end_matches("-dirty");
+            if !clean.is_empty()
+                && clean != "unknown"
+                && clean != "main"
+                && clean
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            {
+                format!("cgi-bin:cz-help?ref={clean}")
+            } else {
+                "cgi-bin:cz-help".into()
+            }
+        }
+    }
+
+    pub fn docs_url() -> String {
+        AboutInfo::load().docs_url()
+    }
+
+    fn about_sections(a: &AboutInfo) -> Vec<(&'static str, Vec<DetailRow>)> {
+        let mut sections = Vec::new();
+
+        let mut edition = Vec::new();
+        let ver = if a.version.is_empty() { "CardputerZero" } else { a.version.as_str() };
+        edition.push(row("Kali Cyberdeck", ver));
+        let rev = if a.channel.is_empty() {
+            a.commit.clone()
+        } else {
+            format!("{} ({})", a.commit, a.channel)
+        };
+        edition.extend(long("Commit", &rev));
+        if !a.built.is_empty() {
+            edition.extend(long("Built", &a.built));
+        }
+        sections.push(("Edition", edition));
+
+        let mut source = vec![row("Source", "GitHub")];
+        source.extend(wrapped("github.com/on-my-machine-works/kali-on-cardputerzero"));
+        source.extend(long("Binaries", "GPL-3.0-only (Slint UI)"));
+        source.extend(long("Host Code", "MIT License"));
+        source.extend(wrapped("Full notices: /usr/share/doc/czctl/copyright"));
+        sections.push(("Source", source));
+
+        let mut credits = vec![row("Credits", "Upstream")];
+        credits.extend(list_item(
+            "Flipper One flipctl-slint & MCU UI assets (Flipper Devices, MIT & CC-BY-SA-4.0)",
+        ));
+        credits.extend(list_item(
+            "FlipperZeroEmu STM32WB55 VM (Kara Zajac, BSD-3-Clause) & QEMU (GPL-2.0)",
+        ));
+        credits.extend(list_item(
+            "HaxrCorp 4090 (CC-BY-SA-3.0), Busy9px, ProFont & Born2bSportyV2 pixel fonts",
+        ));
+        sections.push(("Credits", credits));
+
+        let mut notice = vec![row("Notice", "Community")];
+        notice.extend(wrapped(
+            "Independent open-source community project; not affiliated with or endorsed by OffSec (Kali Linux), Flipper Devices, M5Stack, Raspberry Pi, or Bluetooth SIG.",
+        ));
+        sections.push(("Notice", notice));
+
+        sections
+    }
+
+    fn about_qr(_a: &AboutInfo) -> Vec<String> {
+        vec!["https://github.com/on-my-machine-works/kali-on-cardputerzero".into()]
+    }
+
+    #[cfg(test)]
+    mod about_tests {
+        use super::*;
+
+        #[test]
+        fn parses_cz_release_and_builds_about_sections() {
+            let sample = "\
+CZ_VERSION=\"v2026.12.14\"
+CZ_COMMIT=\"3d11f20\"
+CZ_CHANNEL=\"release\"
+CZ_BUILD_DATE=\"2026-12-14T13:00:00Z\"
+";
+            let info = AboutInfo::from_cz_release(sample);
+            assert_eq!(info.version, "v2026.12.14");
+            assert_eq!(info.commit, "3d11f20");
+            assert_eq!(info.channel, "release");
+            assert_eq!(info.built, "2026-12-14 13:00 UTC");
+
+            let sections = about_sections(&info);
+            assert_eq!(
+                sections.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+                ["Edition", "Source", "Credits", "Notice"]
+            );
+            let rows = joined(sections);
+            assert!(rows.iter().any(|r| r.label == "Kali Cyberdeck" && r.value == "v2026.12.14"));
+            assert!(!rows.iter().any(|r| r.label.contains("Handheld Kali Linux shell")));
+            assert_eq!(info.docs_url(), "cgi-bin:cz-help?ref=3d11f20");
+            let qr = about_qr(&info);
+            assert_eq!(
+                qr,
+                ["https://github.com/on-my-machine-works/kali-on-cardputerzero"]
+            );
+        }
+
+        #[test]
+        fn falls_back_to_compiled_commit_when_cz_release_is_missing() {
+            let info = AboutInfo::from_cz_release("");
+            assert_eq!(info.version, "");
+            assert_eq!(info.commit, COMMIT);
+            assert_eq!(info.built, "");
+            let fallback = AboutInfo { commit: "unknown".into(), ..Default::default() };
+            assert_eq!(fallback.docs_url(), "cgi-bin:cz-help");
+            let dirty = AboutInfo { commit: "abc1234-dirty".into(), ..Default::default() };
+            assert_eq!(dirty.docs_url(), "cgi-bin:cz-help?ref=abc1234");
+        }
+    }
+
     #[cfg(test)]
     mod disk_tests {
         use super::*;
@@ -2692,6 +2854,22 @@ fn wrap_log(line: &str) -> Vec<String> {
     out
 }
 
+#[cfg(feature = "slint")]
+fn clamp_menu_scroll(scroll: i32, selected: i32, row_count: usize, visible: i32) -> i32 {
+    let max_scroll = (row_count as i32 - visible).max(0);
+    let lo = (selected - visible + 1).clamp(0, max_scroll);
+    let hi = selected.clamp(lo, max_scroll);
+    scroll.clamp(lo, hi)
+}
+
+#[cfg(feature = "slint")]
+fn menu_child_index(parent: &'static demo::Menu, child: &'static demo::Menu) -> i32 {
+    demo::rows(parent)
+        .iter()
+        .position(|r| matches!(r.act, demo::Act::Sub(m) if std::ptr::eq(m, child)))
+        .unwrap_or(0) as i32
+}
+
 /// Go back to a card: an app takes the keys, one of our screens is navigated to.
 ///
 /// Both live in the same stack, so the switcher does not have to know the
@@ -2702,11 +2880,14 @@ fn launch_card(
     screen: &flipper_ui::ui::Root,
     recents: &mut flipper_ui::switcher::Recents,
     stack: &mut Vec<(&'static demo::Menu, i32, i32)>,
+    selected: &mut i32,
+    scroll: &mut i32,
     name: &str,
     kind: flipper_ui::switcher::Kind,
     net: &flipper_ui::net::Net,
 ) {
     use flipper_ui::ui::Screen;
+    let visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
     if kind == flipper_ui::switcher::Kind::App {
         // An app's card is answered where its session is, by the compositor host or
         // by the console. Reaching here means the process is gone: the app was
@@ -2718,11 +2899,19 @@ fn launch_card(
     }
     if name == MANAGER_TITLE {
         // The list itself is redrawn by the housekeeping pass, which is where every
-        // other route back into the manager leaves it too. Settings goes under it,
-        // so Close lands where walking in would have.
+        // other route back into the manager leaves it too. Settings -> Apps & Updates
+        // goes under it, so Close lands where walking in would have.
         recents.open(name, kind);
-        stack.truncate(1);
-        stack.push((&demo::SETTINGS, 0, 0));
+        let settings_sel = menu_child_index(&demo::MAIN, &demo::SETTINGS);
+        let settings_scr =
+            clamp_menu_scroll(0, settings_sel, demo::rows(&demo::MAIN).len(), visible);
+        let apps_sel = menu_child_index(&demo::SETTINGS, &demo::SETTINGS_APPS);
+        stack.clear();
+        stack.push((&demo::MAIN, settings_sel, settings_scr));
+        stack.push((&demo::SETTINGS, apps_sel, 0));
+        stack.push((&demo::SETTINGS_APPS, 0, 0));
+        *selected = 0;
+        *scroll = 0;
         screen.set_screen(Screen::Manager);
         return;
     }
@@ -2732,11 +2921,25 @@ fn launch_card(
         return;
     };
     recents.open(name, kind);
-    // Back out to the main menu first, so the trail reads the same as it would
-    // have if the user had walked here.
-    stack.truncate(1);
+    if stack.get(1).is_some_and(|(m, _, _)| std::ptr::eq(*m, menu)) {
+        if let Some(&(top_menu, top_sel, top_scr)) = stack.last() {
+            let count = demo::rows(top_menu).len();
+            let max_sel = (count as i32 - 1).max(0);
+            *selected = top_sel.clamp(0, max_sel);
+            *scroll = clamp_menu_scroll(top_scr, *selected, count, visible);
+        }
+        demo::apply_stack(screen, stack, net);
+        screen.set_screen(Screen::Menu);
+        return;
+    }
+    let main_sel = menu_child_index(&demo::MAIN, menu);
+    let main_scr = clamp_menu_scroll(0, main_sel, demo::rows(&demo::MAIN).len(), visible);
+    stack.clear();
+    stack.push((&demo::MAIN, main_sel, main_scr));
     stack.push((menu, 0, 0));
-    demo::apply_menu(screen, menu, net);
+    *selected = 0;
+    *scroll = 0;
+    demo::apply_stack(screen, stack, net);
     screen.set_screen(Screen::Menu);
 }
 
@@ -2756,9 +2959,10 @@ fn open_screen(
         return None;
     }
     stack
-        .last()
+        .iter()
+        .rev()
         .map(|(menu, _, _)| *menu)
-        .filter(|menu| demo::is_card_menu(menu))
+        .find(|menu| demo::is_card_menu(menu))
         .map(|menu| menu.title)
 }
 
@@ -3425,17 +3629,23 @@ fn load_icon(path: &std::path::Path) -> Option<(slint::Image, i32)> {
 /// Apps list is that screen for its folders: empty at the top, a trail inside one.
 #[cfg(feature = "slint")]
 fn app_trail(path: &[String]) -> String {
-    path.iter().map(|folder| format!("> {folder}")).collect::<Vec<_>>().join(" ")
+    let parts: Vec<&str> = path.iter().map(String::as_str).collect();
+    demo::fit_trail(&parts)
 }
 
 /// The manager's own name, which is also the trail over both of its screens.
 #[cfg(feature = "slint")]
 const MANAGER_TITLE: &str = "App Manager";
 
-/// The trail over the manager's info page, under Settings where the manager lives.
+/// The trail over the manager's info page, under Settings -> Apps & Updates.
 #[cfg(feature = "slint")]
 fn manager_info_trail(app: &flipper_ui::AppEntry) -> String {
-    format!("> {} > {MANAGER_TITLE} > {}", demo::SETTINGS.title, app.name)
+    demo::fit_trail(&[
+        demo::SETTINGS.title,
+        demo::SETTINGS_APPS.title,
+        MANAGER_TITLE,
+        &app.name,
+    ])
 }
 
 /// The manager's list: every installed app, flat, whatever folder it sits in, with
@@ -3542,7 +3752,12 @@ fn apply_manager(
         selected,
         &buttons,
         scroll,
-        &[demo::SETTINGS.title.into(), MANAGER_TITLE.into(), tab.into()],
+        &[
+            demo::SETTINGS.title.into(),
+            demo::SETTINGS_APPS.title.into(),
+            MANAGER_TITLE.into(),
+            tab.into(),
+        ],
     );
 }
 
@@ -3991,6 +4206,11 @@ fn png(
             "web-kvm" | "kvm-pin" | "kvm-pin-edit" | "kvm-https" => &demo::WEB_KVM,
             "packages" => &demo::PACKAGES,
             "settings" => &demo::SETTINGS,
+            "settings-display" => &demo::SETTINGS_DISPLAY,
+            "settings-input" => &demo::SETTINGS_INPUT,
+            "settings-apps" => &demo::SETTINGS_APPS,
+            "settings-info" => &demo::SETTINGS_INFO,
+            "settings-power" => &demo::SETTINGS_POWER,
             "security" => &demo::SECURITY,
             "security-lock" | "security-drop" => &demo::SECURITY_LOCK,
             "security-access" | "security-access-drop" => &demo::SECURITY_ACCESS,
@@ -4084,6 +4304,7 @@ fn png(
     if let Some(name) = which.as_deref() {
         let want = match name {
             "system" | "system-qr" => Some(demo::Detail::System),
+            "about" | "about-qr" => Some(demo::Detail::About),
             "desktop-info" => Some(demo::Detail::Desktop),
             "revisions" | "revisions-qr" => Some(demo::Detail::Revisions),
             "ethernet" => Some(demo::Detail::Ethernet),
@@ -4163,8 +4384,17 @@ fn png(
             screen.set_detail_at_start(at_start);
             screen.set_detail_at_end(at_end);
             let parent = match want {
-                demo::Detail::Routing | demo::Detail::Ethernet | demo::Detail::Sharing => "Network",
-                _ => "Settings",
+                demo::Detail::Routing
+                | demo::Detail::Ethernet
+                | demo::Detail::Sharing
+                | demo::Detail::Modem => "Network",
+                demo::Detail::Desktop => "Kali Desktop",
+                demo::Detail::Update => "Settings > Apps & Updates",
+                demo::Detail::System
+                | demo::Detail::Revisions
+                | demo::Detail::Battery
+                | demo::Detail::Disk
+                | demo::Detail::About => "Settings > System Info",
             };
             let leaf = match want {
                 demo::Detail::Revisions => {
@@ -4178,12 +4408,13 @@ fn png(
                 }
                 _ => leaf,
             };
+            let trail = demo::fit_trail(&[parent, &leaf]);
             if let Some(m) = open.modem_main() {
                 detail::apply_modem(&screen, m);
-                screen.set_breadcrumb(format!("> {parent} > {leaf}").as_str().into());
+                screen.set_breadcrumb(trail.as_str().into());
                 screen.set_screen(Screen::Modem);
             } else if !matches!(open, detail::Live::Ethernet(_)) {
-                screen.set_breadcrumb(format!("> {parent} > {leaf}").as_str().into());
+                screen.set_breadcrumb(trail.as_str().into());
                 screen.set_screen(Screen::Detail);
             }
         }
@@ -4667,6 +4898,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         InstallEditor(usize),
         /// Install `packages::PACKAGES[i]` in a terminal.
         InstallPackage(usize),
+        /// Install Chawan (`packages::BROWSER`) and then open the online Help docs.
+        InstallBrowserForDocs,
         /// Settings > Security > SSH: keys only, once the keys are seen.
         SshKeysOnly,
         /// Settings > Security > sudo: asks for the password, once that is confirmed.
@@ -5612,8 +5845,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             // can equal the value the watch started with, in which case it never
             // reports dirty and the previous screen's rows would stay.
             detail_dirty = true;
-            // Push the crumb so the trail reads "> Settings > Battery info", which is
-            // what the prototype's stack-derived breadcrumb gives.
+            // Push the crumb so the trail reads "> Settings > System Info > Battery info",
+            // which is what the prototype's stack-derived breadcrumb gives.
             stack.last_mut().unwrap().1 = selected;
             stack.last_mut().unwrap().2 = scroll;
             let trail = demo::crumb(&stack, which.title());
@@ -7923,7 +8156,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 eprintln!("app            back to the install log (card)");
                                 continue;
                             }
-                            launch_card(&screen, &mut recents, &mut stack, &name, kind, &net_now);
+                            launch_card(
+                                &screen,
+                                &mut recents,
+                                &mut stack,
+                                &mut selected,
+                                &mut scroll,
+                                &name,
+                                kind,
+                                &net_now,
+                            );
                             mgr_dirty |= name == MANAGER_TITLE;
                         }
                         Some(flipper_ui::switcher::Action::Kill(name, _)) => {
@@ -8034,6 +8276,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 eprintln!("switcher       nothing running to switch to");
             }
             if event.key == FlipperKey::AppSwitch && switcher.is_none() && !recents.is_empty() {
+                if screen.get_screen() == Screen::Menu {
+                    if let Some(top) = stack.last_mut() {
+                        top.1 = selected;
+                        top.2 = scroll;
+                    }
+                }
                 // A question stays asked. Switching away hides it, dismissing the
                 // switcher brings it back, and it is still waiting for the same
                 // answer: an install that needed approving is not something to lose
@@ -9426,7 +9674,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         window.request_redraw();
                     } else if let (
                         Some(4),
-                        DialogAct::InstallEditor(_) | DialogAct::InstallPackage(_),
+                        DialogAct::InstallEditor(_)
+                        | DialogAct::InstallPackage(_)
+                        | DialogAct::InstallBrowserForDocs,
                     ) = (slot, &d.act)
                     {
                         // cz-pkg shows apt at work and waits for Enter.
@@ -9436,6 +9686,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             DialogAct::InstallPackage(i) => {
                                 let set = &cz::packages::PACKAGES[i];
+                                (set.name, cz::packages::installer(set.name, set.debs))
+                            }
+                            DialogAct::InstallBrowserForDocs => {
+                                let set = &cz::packages::PACKAGES[cz::packages::BROWSER];
                                 (set.name, cz::packages::installer(set.name, set.debs))
                             }
                             _ => unreachable!("matched above"),
@@ -9465,6 +9719,40 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             // An editor that went in is the one the user asked for.
                             if cz::text_editor::installed(i) && cz::text_editor::select(i) {
                                 eprintln!("action         text editor {name}");
+                            }
+                        } else if d.act == DialogAct::InstallBrowserForDocs
+                            && cz::packages::installed(cz::packages::BROWSER)
+                        {
+                            let url = detail::docs_url();
+                            let browse_args = ["--hud", "/usr/bin/cz-browser", url.as_str()];
+                            let res = run_fb_app(
+                                "Help",
+                                "/usr/bin/cz-flipper-term",
+                                &browse_args,
+                                None,
+                                &screen,
+                                &window,
+                                &mut frame,
+                                &mut sink,
+                                &mut input,
+                                &mut cz.uinput,
+                                #[cfg(feature = "remote")]
+                                &mut web,
+                            );
+                            if !matches!(res, Ok(cz::fb_handoff::Ran::Hidden)) {
+                                recents.close("Help");
+                            }
+                            if let Err(why) = res {
+                                let words: Vec<String> =
+                                    why.split(' ').map(str::to_string).collect();
+                                let mut lines = vec!["Help".into()];
+                                lines.extend(dialog_wrap(&words));
+                                dialog = Some(Dialog {
+                                    lines,
+                                    left: "Back",
+                                    right: "",
+                                    act: DialogAct::None,
+                                });
                             }
                         }
                         was_app_panel = true;
@@ -9931,7 +10219,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         FlipperKey::Edit
                             if matches!(
                                 live,
-                                Some(detail::Live::System(_) | detail::Live::Revisions(_))
+                                Some(
+                                    detail::Live::System(_)
+                                        | detail::Live::Revisions(_)
+                                        | detail::Live::About(_)
+                                )
                             ) || matches!(&live, Some(l @ detail::Live::Sharing(_))
                                 if l.qr_lines().is_some()) =>
                         {
@@ -9999,7 +10291,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         FlipperKey::Run
                             if matches!(
                                 live,
-                                Some(detail::Live::System(_) | detail::Live::Revisions(_))
+                                Some(
+                                    detail::Live::System(_)
+                                        | detail::Live::Revisions(_)
+                                        | detail::Live::About(_)
+                                )
                             ) =>
                         {
                             if let Some((at, _)) =
@@ -10537,6 +10833,58 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 });
                             }
                         }
+                        demo::Act::HelpDocs => {
+                            if cz::packages::installed(cz::packages::BROWSER) {
+                                let url = detail::docs_url();
+                                let browse_args = ["--hud", "/usr/bin/cz-browser", url.as_str()];
+                                let res = run_fb_app(
+                                    row.label,
+                                    "/usr/bin/cz-flipper-term",
+                                    &browse_args,
+                                    None,
+                                    &screen,
+                                    &window,
+                                    &mut frame,
+                                    &mut sink,
+                                    &mut input,
+                                    &mut cz.uinput,
+                                    #[cfg(feature = "remote")]
+                                    &mut web,
+                                );
+                                if !matches!(res, Ok(cz::fb_handoff::Ran::Hidden)) {
+                                    recents.close(row.label);
+                                }
+                                if let Err(why) = res {
+                                    let words: Vec<String> =
+                                        why.split(' ').map(str::to_string).collect();
+                                    let mut lines = vec![row.label.into()];
+                                    lines.extend(dialog_wrap(&words));
+                                    dialog = Some(Dialog {
+                                        lines,
+                                        left: "Back",
+                                        right: "",
+                                        act: DialogAct::None,
+                                    });
+                                }
+                                was_app_panel = true;
+                                drop_pending = true;
+                                cz.backlight.wake(Instant::now());
+                                demo::apply_stack(&screen, &stack, &net_now);
+                                window.request_redraw();
+                            } else {
+                                let set = &cz::packages::PACKAGES[cz::packages::BROWSER];
+                                dialog = Some(Dialog {
+                                    lines: vec![
+                                        format!("Install {}?", set.name),
+                                        format!("It takes about {} MB, and", set.mb),
+                                        "it needs a network connection.".into(),
+                                    ],
+                                    left: "Cancel",
+                                    right: "Install",
+                                    act: DialogAct::InstallBrowserForDocs,
+                                });
+                            }
+                        }
                         demo::Act::FbApp { .. } | demo::Act::KbdLayout => {
                             let (prog, args) = match row.act {
                                 demo::Act::FbApp { prog, args, .. } => (prog, args),
@@ -10559,6 +10907,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 #[cfg(feature = "remote")]
                                 &mut web,
                             );
+                            if !matches!(res, Ok(cz::fb_handoff::Ran::Hidden)) {
+                                recents.close(row.label);
+                            }
                             if let Err(why) = res {
                                 let words: Vec<String> =
                                     why.split(' ').map(str::to_string).collect();
@@ -10809,7 +11160,16 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         eprintln!("app            back to the install log (card, tick)");
                         continue;
                     }
-                    launch_card(&screen, &mut recents, &mut stack, &name, kind, &net_now);
+                    launch_card(
+                        &screen,
+                        &mut recents,
+                        &mut stack,
+                        &mut selected,
+                        &mut scroll,
+                        &name,
+                        kind,
+                        &net_now,
+                    );
                     mgr_dirty |= name == MANAGER_TITLE;
                 }
                 Some(flipper_ui::switcher::Action::Close) => {
@@ -11400,9 +11760,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // Keep the selection inside the viewport. Navigation wraps, so jumping
         // from the last row to the first has to scroll all the way back.
         let visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
-        scroll = scroll.clamp(
-            (selected - visible + 1).max(0),
-            selected.min((demo::rows(stack.last().unwrap().0).len() as i32 - visible).max(0)),
+        scroll = clamp_menu_scroll(
+            scroll,
+            selected,
+            demo::rows(stack.last().unwrap().0).len(),
+            visible,
         );
 
         if screen.get_screen() == Screen::Menu {
@@ -11747,4 +12109,32 @@ struct PanelArgs {
 #[cfg(not(all(feature = "device", feature = "slint")))]
 fn panel(_args: PanelArgs) -> std::io::Result<()> {
     Err(std::io::Error::other("rebuild with --features device,slint"))
+}
+
+#[cfg(all(test, feature = "slint"))]
+mod switcher_settings_tests {
+    use super::*;
+
+    #[test]
+    fn clamp_menu_scroll_never_panics_when_previous_selection_exceeds_short_submenu() {
+        let visible = flipper_ui::theme::count::LIST_VISIBLE_ROWS;
+        assert_eq!(clamp_menu_scroll(2, 7, 3, visible), 0);
+        assert_eq!(clamp_menu_scroll(5, 11, 6, visible), 0);
+        assert_eq!(clamp_menu_scroll(0, 7, 8, visible), 2);
+        assert_eq!(clamp_menu_scroll(4, 2, 10, visible), 2);
+    }
+
+    #[test]
+    fn open_screen_attributes_settings_submenus_to_settings_card() {
+        use flipper_ui::ui::Screen;
+        let stack = vec![
+            (&demo::MAIN, 7, 2),
+            (&demo::SETTINGS, 4, 0),
+            (&demo::SETTINGS_INFO, 2, 0),
+        ];
+        assert_eq!(open_screen(Screen::Menu, &stack), Some("Settings"));
+        assert_eq!(open_screen(Screen::Manager, &stack), Some(MANAGER_TITLE));
+        assert_eq!(open_screen(Screen::Detail, &stack), None);
+        assert_eq!(menu_child_index(&demo::SETTINGS, &demo::SETTINGS_APPS), 2);
+    }
 }
