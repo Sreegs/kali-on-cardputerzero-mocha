@@ -14,6 +14,8 @@ Features:
 from __future__ import annotations
 
 import os
+import re
+import stat
 import subprocess
 import sys
 import time
@@ -27,7 +29,9 @@ PAYLOAD_DIRS = [
     Path("/usr/share/czctl/payloads"),
     Path("/usr/share/flipctl/payloads"),
 ]
-ISO_DIRS = [_USER_HOME / "isos", Path("/root/isos")]
+# Only ~/isos: the gadget helper mounts nothing else for an unprivileged user.
+ISO_DIR = _USER_HOME / "isos"
+_ALLOWED_ISO_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$")
 
 MOD_BITS = {
     "CTRL": 0x01,
@@ -264,11 +268,53 @@ def scan_dir(dirs: list[Path], suffixes: tuple[str, ...]) -> list[Path]:
     return found
 
 
+def scan_isos(iso_dir: Path) -> list[tuple[Path, str | None, str | None]]:
+    if not iso_dir.exists() and not iso_dir.is_symlink():
+        return []
+    dir_link = iso_dir.is_symlink()
+    if not iso_dir.is_dir():
+        return []
+    euid = os.geteuid()
+    found: list[tuple[Path, str | None, str | None]] = []
+    for p in sorted(iso_dir.iterdir()):
+        if p.suffix.lower() not in (".iso", ".img"):
+            continue
+        try:
+            lst = p.lstat()
+        except OSError:
+            continue
+        if stat.S_ISDIR(lst.st_mode):
+            continue
+        badge: str | None = None
+        explain: str | None = None
+        if euid == 0:
+            if not p.is_file():
+                badge = "broken link" if stat.S_ISLNK(lst.st_mode) else "not a file"
+                explain = "Target is not a regular disk image file."
+        elif dir_link:
+            badge = "~/isos link"
+            explain = "~/isos is a symbolic link; replace it with a real folder and put images directly inside it."
+        elif stat.S_ISLNK(lst.st_mode):
+            badge = "symlink"
+            explain = "Symbolic links in ~/isos are refused; copy or move the real .iso/.img file directly into ~/isos."
+        elif not stat.S_ISREG(lst.st_mode):
+            badge = "not a file"
+            explain = "Not a regular disk image file."
+        elif lst.st_uid != euid:
+            badge = "not owned"
+            explain = f"File belongs to another user; fix ownership with: sudo chown $USER:$USER ~/isos/{p.name}"
+        elif not _ALLOWED_ISO_RE.match(p.name):
+            badge = "rename"
+            explain = "Filename has disallowed characters; rename using only letters, digits, '.', '_', '+', or '-' (not starting with '.', '+', or '-')."
+        found.append((p, badge, explain))
+    return found
+
+
 def interactive_menu() -> int:
     while True:
         os.system("clear")
         payloads = scan_dir(PAYLOAD_DIRS, (".duck", ".txt"))
-        isos = scan_dir(ISO_DIRS, (".iso", ".img"))
+        isos = scan_isos(ISO_DIR)
         print("=== KALI CYBERDECK USB ARSENAL ===")
         print("1) Fire BadUSB Payload (.duck)")
         print("2) Mount Boot ISO / Loot IMG")
@@ -295,16 +341,22 @@ def interactive_menu() -> int:
             input("Press Enter...")
         elif choice == "2":
             if not isos:
-                print("No .iso/.img in /home/kali/isos (choose 3 to create loot.img)")
+                print(f"No .iso/.img in {ISO_DIR} (choose 3 to create loot.img)")
             else:
-                for i, p in enumerate(isos, 1):
-                    mb = p.stat().st_size // (1024 * 1024)
-                    print(f"  {i}) {p.name} ({mb}MB)")
+                for i, (p, badge, _explain) in enumerate(isos, 1):
+                    if badge is not None:
+                        print(f"  {i}) {p.name} [cannot mount: {badge}]")
+                    else:
+                        mb = p.stat().st_size // (1024 * 1024)
+                        print(f"  {i}) {p.name} ({mb}MB)")
                 sel = input("Image #: ").strip()
                 if sel.isdigit() and 1 <= int(sel) <= len(isos):
-                    img = isos[int(sel) - 1]
-                    mode = "loot" if "loot" in img.name.lower() else "iso"
-                    subprocess.run(sudo_cmd([GADGET_CTL, mode, str(img)]), check=False)
+                    img, badge, explain = isos[int(sel) - 1]
+                    if badge is not None:
+                        print(f"[!] Cannot mount {img.name}: {explain}")
+                    else:
+                        mode = "loot" if "loot" in img.name.lower() else "iso"
+                        subprocess.run(sudo_cmd([GADGET_CTL, mode, str(img)]), check=False)
             input("Press Enter...")
         elif choice == "3":
             subprocess.run(sudo_cmd([GADGET_CTL, "create-loot", "64"]), check=False)

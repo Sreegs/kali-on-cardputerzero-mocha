@@ -25,6 +25,11 @@ cz-badusb ~/payloads/01-linux-recon-terminal.duck
 cz-badusb --menu
 ```
 
+Rules for disk images:
+
+- **`create-loot` does not replace an image.** If `~/isos/kali-loot-64m.img` exists, the command stops. Move or delete the image first, because a new image erases the files in it.
+- **Put the images that you mount directly in `~/isos`.** Use a name with letters, digits, `.`, `_`, `+`, or `-` only, for example `netboot.iso`. `USB Arsenal` uses this folder. When `sudo` runs the command for the `kali` user, the image must be a regular file in `~/isos` that belongs to `kali`. A link to a file in another folder does not work. Only `root` itself can mount an image from another folder.
+
 ## Wireless, Monitor Mode & Kali Toolsets
 
 - **Wi-Fi (`wlan0`, 2.4 GHz)** — Press **[4] WiFi** on the home screen. Choose a network or scan a Wi-Fi QR code. Open a connected or saved network to share its QR code or change its settings. In a terminal, use `nmtui` or `nmcli`.

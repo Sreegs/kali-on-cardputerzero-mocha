@@ -26,7 +26,7 @@ struct JobState {
 pub struct UsbArsenal {
     tab: Tab,
     prev_tab: Tab,
-    isos: Vec<PathBuf>,
+    isos: Vec<(PathBuf, Option<ImageIssue>)>,
     payloads: Vec<PathBuf>,
     job: Arc<Mutex<JobState>>,
 }
@@ -57,7 +57,9 @@ impl UsbArsenal {
         let home = flipctl_app::xdg::user_home();
         let home_isos = home.join("isos").to_string_lossy().into_owned();
         let home_payloads = home.join("payloads").to_string_lossy().into_owned();
-        self.isos = scan_files(&[&home_isos, "/root/isos"], &["iso", "img"]);
+        // Scan ~/isos, flagging symlinks, foreign files, or names the helper/sudoers refuse.
+        let euid = unsafe { libc_euid() };
+        self.isos = scan_isos(Path::new(&home_isos), euid);
         self.payloads = scan_files(
             &[&home_payloads, "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"],
             &["duck", "txt"],
@@ -193,16 +195,19 @@ impl UsbArsenal {
                 }
             }
             Tab::Isos => {
-                if sel < self.isos.len() {
-                    let path = self.isos[sel].clone();
+                if let Some((path, issue)) = self.isos.get(sel).cloned() {
                     let name = file_label(&path);
-                    let is_loot = name.to_ascii_lowercase().contains("loot");
-                    let subcmd = if is_loot { "loot" } else { "iso" };
-                    self.spawn_job(
-                        format!("Mount {name}"),
-                        &gadget_bin,
-                        vec![subcmd.into(), path.to_string_lossy().into_owned()],
-                    );
+                    if let Some(why) = issue {
+                        self.show_note(format!("Cannot mount {name}"), why.explain(&name));
+                    } else {
+                        let is_loot = name.to_ascii_lowercase().contains("loot");
+                        let subcmd = if is_loot { "loot" } else { "iso" };
+                        self.spawn_job(
+                            format!("Mount {name}"),
+                            &gadget_bin,
+                            vec![subcmd.into(), path.to_string_lossy().into_owned()],
+                        );
+                    }
                 } else {
                     self.spawn_job(
                         "Create 64MB Loot IMG",
@@ -230,6 +235,18 @@ impl UsbArsenal {
             }
         }
     }
+
+    fn show_note(&mut self, title: String, lines: Vec<String>) {
+        let Ok(mut st) = self.job.lock() else { return };
+        if st.running {
+            return;
+        }
+        st.title = title;
+        st.lines = lines;
+        drop(st);
+        self.prev_tab = if self.tab == Tab::Log { self.prev_tab } else { self.tab };
+        self.tab = Tab::Log;
+    }
 }
 
 impl App for UsbArsenal {
@@ -252,15 +269,19 @@ impl App for UsbArsenal {
                 let mut items: Vec<Item> = self
                     .isos
                     .iter()
-                    .map(|p| {
+                    .map(|(p, issue)| {
                         let name = file_label(p);
-                        let active = !mounted.is_empty() && Path::new(&mounted) == p.as_path();
-                        let st = if active {
-                            "MOUNTED".into()
+                        if let Some(why) = issue {
+                            item(name).status(why.badge()).dim()
                         } else {
-                            human_bytes(p.metadata().map(|m| m.len()).unwrap_or(0))
-                        };
-                        item(name).status(st)
+                            let active = !mounted.is_empty() && Path::new(&mounted) == p.as_path();
+                            let st = if active {
+                                "MOUNTED".into()
+                            } else {
+                                human_bytes(p.metadata().map(|m| m.len()).unwrap_or(0))
+                            };
+                            item(name).status(st)
+                        }
                     })
                     .collect();
                 items.push(item("+ Create Loot 64MB").status("FAT32"));
@@ -353,5 +374,190 @@ impl App for UsbArsenal {
             }
             _ => false,
         }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ImageIssue {
+    DirSymlink,
+    Symlink,
+    NotRegular,
+    WrongOwner,
+    DisallowedName,
+}
+
+impl ImageIssue {
+    fn badge(self) -> &'static str {
+        match self {
+            Self::DirSymlink => "~/isos link",
+            Self::Symlink => "symlink",
+            Self::NotRegular => "not a file",
+            Self::WrongOwner => "not owned",
+            Self::DisallowedName => "rename",
+        }
+    }
+
+    fn explain(self, name: &str) -> Vec<String> {
+        match self {
+            Self::DirSymlink => vec![
+                format!("Cannot mount {name}:"),
+                "~/isos is a symbolic link.".into(),
+                "Replace ~/isos with a real folder and".into(),
+                "put disk images directly inside it.".into(),
+            ],
+            Self::Symlink => vec![
+                format!("Cannot mount {name}:"),
+                "Symbolic links in ~/isos are refused.".into(),
+                "Copy or move the real .iso/.img file".into(),
+                "directly into ~/isos.".into(),
+            ],
+            Self::NotRegular => vec![
+                format!("Cannot mount {name}:"),
+                "Not a regular disk image file.".into(),
+            ],
+            Self::WrongOwner => vec![
+                format!("Cannot mount {name}:"),
+                "The file belongs to another user.".into(),
+                "Fix ownership in a terminal, e.g.:".into(),
+                format!("sudo chown $USER:$USER ~/isos/{name}"),
+            ],
+            Self::DisallowedName => vec![
+                format!("Cannot mount {name}:"),
+                "Filename has disallowed characters.".into(),
+                "Rename using only letters, digits,".into(),
+                "'.', '_', '+', or '-' (not starting".into(),
+                "with '.', '+', or '-').".into(),
+            ],
+        }
+    }
+}
+
+fn scan_isos(dir: &Path, euid: u32) -> Vec<(PathBuf, Option<ImageIssue>)> {
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else { return Vec::new() };
+    let dir_link = dir_meta.file_type().is_symlink();
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let ok_ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ["iso", "img"].iter().any(|want| e.eq_ignore_ascii_case(want)));
+        if !ok_ext {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.is_dir() {
+            continue;
+        }
+        let issue = image_issue(&path, &meta, dir_link, euid);
+        out.push((path, issue));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Why the gadget helper or sudoers allowlist will refuse `path`, or `None` when it
+/// can be attached for `euid`.
+fn image_issue(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    dir_link: bool,
+    euid: u32,
+) -> Option<ImageIssue> {
+    use std::os::unix::fs::MetadataExt;
+    if euid == 0 {
+        if !path.is_file() {
+            return Some(if meta.file_type().is_symlink() {
+                ImageIssue::Symlink
+            } else {
+                ImageIssue::NotRegular
+            });
+        }
+        return None;
+    }
+    if dir_link {
+        return Some(ImageIssue::DirSymlink);
+    }
+    if meta.file_type().is_symlink() {
+        return Some(ImageIssue::Symlink);
+    }
+    if !meta.is_file() {
+        return Some(ImageIssue::NotRegular);
+    }
+    if meta.uid() != euid {
+        return Some(ImageIssue::WrongOwner);
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if !allowed_name(name) {
+        return Some(ImageIssue::DisallowedName);
+    }
+    None
+}
+
+/// The image name rule of the sudoers allowlist: `[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}`.
+fn allowed_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && name.len() <= 128
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
+}
+
+#[cfg(test)]
+mod image_rules {
+    use super::*;
+
+    #[test]
+    fn names_follow_the_allowlist() {
+        for ok in ["kali-2026.1.iso", "boot+1.img", "loot_1.img", "_x.iso"] {
+            assert!(allowed_name(ok), "{ok}");
+        }
+        let long = format!("{}.iso", "a".repeat(125));
+        for bad in ["-x.iso", ".hidden.iso", "my disk.iso", "a(1).iso", "", long.as_str()] {
+            assert!(!allowed_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn invalid_entries_stay_visible_with_their_specific_reason() {
+        let dir = std::env::temp_dir().join(format!("usb-arsenal-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let valid = dir.join("disk.img");
+        std::fs::write(&valid, b"x").unwrap();
+        let bad_name = dir.join("my disk.iso");
+        std::fs::write(&bad_name, b"x").unwrap();
+        let link = dir.join("link.img");
+        std::os::unix::fs::symlink(&valid, &link).unwrap();
+
+        let uid = if unsafe { libc_euid() } == 0 { 1000 } else { unsafe { libc_euid() } };
+        let found = scan_isos(&dir, uid);
+        let issue_for = |name: &str| {
+            found
+                .iter()
+                .find(|(p, _)| p.file_name().and_then(|s| s.to_str()) == Some(name))
+                .map(|(_, i)| *i)
+        };
+        if unsafe { libc_euid() } != 0 {
+            assert_eq!(issue_for("disk.img"), Some(None));
+        } else {
+            assert_eq!(issue_for("disk.img"), Some(Some(ImageIssue::WrongOwner)));
+        }
+        assert_eq!(issue_for("link.img"), Some(Some(ImageIssue::Symlink)));
+        if unsafe { libc_euid() } != 0 {
+            assert_eq!(issue_for("my disk.iso"), Some(Some(ImageIssue::DisallowedName)));
+        }
+
+        let valid_meta = std::fs::symlink_metadata(&valid).unwrap();
+        assert_eq!(image_issue(&valid, &valid_meta, false, uid.wrapping_add(1)), Some(ImageIssue::WrongOwner));
+
+        let dir_link = dir.with_extension("link");
+        let _ = std::fs::remove_file(&dir_link);
+        std::os::unix::fs::symlink(&dir, &dir_link).unwrap();
+        let via_link = scan_isos(&dir_link, 1000);
+        assert!(via_link.iter().all(|(_, i)| *i == Some(ImageIssue::DirSymlink)));
+
+        std::fs::remove_file(&dir_link).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

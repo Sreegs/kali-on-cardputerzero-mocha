@@ -200,14 +200,84 @@ CONF
     fi
 }
 
+# The user that asked through sudo, or nobody when root ran this itself.
+asking_user() {
+    [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]] && printf '%s\n' "$SUDO_USER"
+}
+
+# Run as the asking user, so a file made for them goes only where they could put it.
+as_asker() {
+    local user
+    if user="$(asking_user)"; then
+        runuser -u "$user" -- "$@"
+    else
+        "$@"
+    fi
+}
+
+# Open the disk image $1 for the kernel and set IMG to the path it is to be given. For a
+# user through sudo, only their own regular file directly in their ~/isos: the file is
+# opened here, what was opened is checked, and the kernel gets that open file through
+# /proc, so a link swapped in after the check points nowhere new.
+open_image() {
+    local want="$1" user home
+    IMG="$want"
+    IMG_USER=""
+    user="$(asking_user)" || return 0
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    [[ -n "$home" ]] || { echo "ERROR: no home for $user" >&2; exit 1; }
+    if [[ "$want" != "$home/isos/"* || "${want#"$home/isos/"}" == */* ]]; then
+        echo "ERROR: put the image in $home/isos: $want" >&2
+        exit 1
+    fi
+    IMG_USER="$user"
+    IMG_HOME="$home"
+    # Refuse now, while the gadget in use is still up. It is checked again when used.
+    attach_user_image - "${want##*/}"
+}
+
+# Give the kernel an image in the asking user's ~/isos, never anything else. Each
+# folder on the way and the image itself are opened without following a link, and
+# the image without blocking (a FIFO), so nothing the user puts there can make root
+# open another file. The checks are on what was opened, and the kernel gets that.
+# With "-" for the LUN file, only check.
+attach_user_image() {
+    local lun="$1" name="$2" uid
+    uid="$(id -u "$IMG_USER")"
+    python3 -I - "$IMG_HOME" "$name" "$uid" "$lun" <<'PY'
+import os, stat, sys
+home, name, uid, lun = sys.argv[1:5]
+try:
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    for part in [p for p in home.split("/") if p] + ["isos"]:
+        nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        os.close(fd)
+        fd = nxt
+    img = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, dir_fd=fd)
+except OSError as e:
+    sys.exit(f"ERROR: cannot open {home}/isos/{name}: {e.strerror}")
+st = os.fstat(img)
+if not stat.S_ISREG(st.st_mode):
+    sys.exit(f"ERROR: not a regular file: {home}/isos/{name}")
+if st.st_uid != int(uid):
+    sys.exit(f"ERROR: {home}/isos/{name} does not belong to the user")
+if lun == "-":
+    sys.exit(0)
+# The kernel opens it again through this process's own descriptor.
+with open(lun, "w") as f:
+    f.write(f"/proc/self/fd/{img}\n")
+PY
+}
+
 add_msc_func() {
-    local img="$1" rw="${2:-0}"
-    [[ -f "$img" ]] || { echo "ERROR: Image file not found: $img" >&2; exit 1; }
+    # $1 is what the kernel opens; $3, the name it had, says whether it is an ISO.
+    local img="$1" rw="${2:-0}" name="${3:-$1}"
+    [[ -n "${IMG_USER:-}" || -f "$img" ]] || { echo "ERROR: Image file not found: $name" >&2; exit 1; }
     modprobe usb_f_mass_storage 2>/dev/null || true
     mkdir -p "$GADGET_DIR/functions/mass_storage.0"
     echo 1 > "$GADGET_DIR/functions/mass_storage.0/stall"
     echo 1 > "$GADGET_DIR/functions/mass_storage.0/lun.0/removable"
-    if [[ "$img" == *.iso || "$img" == *.ISO ]]; then
+    if [[ "$name" == *.iso || "$name" == *.ISO ]]; then
         echo 1 > "$GADGET_DIR/functions/mass_storage.0/lun.0/cdrom"
         echo 1 > "$GADGET_DIR/functions/mass_storage.0/lun.0/ro"
     else
@@ -219,7 +289,11 @@ add_msc_func() {
         fi
     fi
     echo "Kali Flipper Drive" > "$GADGET_DIR/functions/mass_storage.0/lun.0/inquiry_string"
-    echo "$img" > "$GADGET_DIR/functions/mass_storage.0/lun.0/file"
+    if [[ -n "${IMG_USER:-}" ]]; then
+        attach_user_image "$GADGET_DIR/functions/mass_storage.0/lun.0/file" "${name##*/}"
+    else
+        echo "$img" > "$GADGET_DIR/functions/mass_storage.0/lun.0/file"
+    fi
     ln -sf "$GADGET_DIR/functions/mass_storage.0" "$GADGET_DIR/configs/c.1/"
 }
 
@@ -289,21 +363,29 @@ bring_up_usb_net() {
 }
 
 create_loot_img() {
-    local mb="${1:-64}"
-    local out="${2:-/home/kali/isos/kali-loot-${mb}m.img}"
-    install -d -m 755 "$(dirname "$out")"
+    local mb="${1:-64}" user home
+    home=/home/kali
+    if user="$(asking_user)"; then
+        home="$(getent passwd "$user" | cut -d: -f6)"
+    fi
+    local out="${2:-$home/isos/kali-loot-${mb}m.img}"
+    # Never over an image that is there: it would be formatted, and its files lost.
+    [[ ! -e "$out" && ! -L "$out" ]] || { echo "ERROR: $out exists; move or delete it first" >&2; exit 1; }
+    # Made as the user that asked, when one did: root writing into their folder would
+    # follow any link they left there.
+    as_asker install -d -m 755 "$(dirname "$out")"
     echo "Creating ${mb}MB FAT32 loot image at $out ..."
-    truncate -s "${mb}M" "$out"
+    as_asker truncate -s "${mb}M" "$out"
     if command -v mkfs.vfat >/dev/null 2>&1; then
-        mkfs.vfat -F 32 -n KALILOOT "$out" >/dev/null
+        as_asker "$(command -v mkfs.vfat)" -F 32 -n KALILOOT "$out" >/dev/null
     elif command -v mkdosfs >/dev/null 2>&1; then
-        mkdosfs -F 32 -n KALILOOT "$out" >/dev/null
+        as_asker "$(command -v mkdosfs)" -F 32 -n KALILOOT "$out" >/dev/null
     else
         echo "ERROR: mkfs.vfat (dosfstools) not installed." >&2
-        rm -f "$out"
+        as_asker rm -f "$out"
         exit 1
     fi
-    if id "$MTP_USER" >/dev/null 2>&1; then
+    if ! asking_user >/dev/null && id "$MTP_USER" >/dev/null 2>&1; then
         chown "$MTP_USER:$MTP_USER" "$(dirname "$out")" "$out" 2>/dev/null || true
     fi
     echo "Created FAT32 loot image: $out"
@@ -382,10 +464,11 @@ case "$cmd" in
     iso)
         require_root "$@"
         [[ $# -ge 2 ]] || { echo "Usage: $0 iso <path-to.iso|.img>" >&2; exit 1; }
+        open_image "$2"
         teardown_gadget
         init_base_gadget "CardputerZero Kali Boot Drive" "0x0108" 1
         add_net_func
-        add_msc_func "$2" 0
+        add_msc_func "$IMG" 0 "$2"
         bind_udc
         bring_up_usb_net standalone
         echo "Read-only Bootable ISO/IMG gadget active: $2"
@@ -393,10 +476,11 @@ case "$cmd" in
     loot)
         require_root "$@"
         [[ $# -ge 2 ]] || { echo "Usage: $0 loot <path-to-loot.img>" >&2; exit 1; }
+        open_image "$2"
         teardown_gadget
         init_base_gadget "CardputerZero Kali Loot Drive" "0x0109" 1
         add_net_func
-        add_msc_func "$2" 1
+        add_msc_func "$IMG" 1 "$2"
         bind_udc
         bring_up_usb_net standalone
         echo "Read-write Loot IMG gadget active: $2"

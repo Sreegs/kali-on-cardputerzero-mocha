@@ -1,6 +1,9 @@
 # Only unattended CZ operations. sudoers matches arguments as a single string.
 # Use "" for no arguments and anchored POSIX regexes for variable fields (sudo >= 1.9.10).
 # Keep general runners, caller-selected files and developer OTA options out of this list.
+# One exception: a disk image named under the caller's own ~/isos. The gadget helper
+# opens it, checks that what it opened is that user's own regular file there, and gives
+# the kernel that open file, so a link swapped in cannot point it anywhere else.
 Cmnd_Alias CZ_NETWORK = \
     /usr/bin/cz-stealth ^(on|off)$, \
     /usr/local/bin/cz-stealth ^(on|off)$, \
@@ -8,19 +11,29 @@ Cmnd_Alias CZ_NETWORK = \
     /usr/local/bin/cz-share ^(hotspot|lan|off|psk)$, \
     /usr/bin/cz-jack-guard ^(on|off|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
     /usr/local/bin/cz-jack-guard ^(on|off|lease) [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$, \
-    /usr/bin/systemctl start bluetooth
+    /usr/bin/systemctl start bluetooth, \
+    /usr/sbin/iw ^dev [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14} scan$
 
 Cmnd_Alias CZ_DEVICE = \
     /usr/bin/cz-usb-gadget ^(net|router-lan|hid|combo|mtp|off)$, \
     /usr/local/bin/cz-usb-gadget ^(net|router-lan|hid|combo|mtp|off)$, \
     /usr/bin/cz-flipper-gadget ^(net|router-lan|hid|combo|mtp|off)$, \
     /usr/local/bin/cz-flipper-gadget ^(net|router-lan|hid|combo|mtp|off)$, \
+    /usr/bin/cz-usb-gadget ^(iso|loot) /home/[a-z_][a-z0-9_-]{0,31}/isos/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$, \
+    /usr/local/bin/cz-usb-gadget ^(iso|loot) /home/[a-z_][a-z0-9_-]{0,31}/isos/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$, \
+    /usr/bin/cz-flipper-gadget ^(iso|loot) /home/[a-z_][a-z0-9_-]{0,31}/isos/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$, \
+    /usr/local/bin/cz-flipper-gadget ^(iso|loot) /home/[a-z_][a-z0-9_-]{0,31}/isos/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$, \
+    /usr/bin/cz-usb-gadget create-loot 64, \
+    /usr/local/bin/cz-usb-gadget create-loot 64, \
+    /usr/bin/cz-flipper-gadget create-loot 64, \
+    /usr/local/bin/cz-flipper-gadget create-loot 64, \
     /usr/bin/cz-cap-uart ^(on|off)$, \
     /usr/local/bin/cz-cap-uart ^(on|off)$, \
     /usr/bin/cz-keyboard-layout ^set [a-z][a-z0-9_-]{0,15}( [A-Za-z0-9_-]{1,32})?$, \
     /usr/local/bin/cz-keyboard-layout ^set [a-z][a-z0-9_-]{0,15}( [A-Za-z0-9_-]{1,32})?$, \
     /usr/bin/dtoverlay spi0-spidev2-gpio22-overlay, \
-    /usr/bin/czctl sd-modes
+    /usr/bin/czctl sd-modes, \
+    /usr/bin/czctl sim-sel
 
 # Restore a previously held resource. The helper also validates the USB port and IPv4.
 Cmnd_Alias CZ_RESTORE = \

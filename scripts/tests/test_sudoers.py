@@ -19,7 +19,11 @@ CONVERTER = shutil.which("cvtsudoers.ws") or shutil.which("cvtsudoers")
 ALLOWED = [
     "cz-stealth on", "cz-stealth off", "cz-share hotspot", "cz-share lan",
     "cz-share off", "cz-share psk", "cz-jack-guard on eth0", "cz-jack-guard off lan0",
-    "cz-jack-guard lease enp2s0.10", "systemctl start bluetooth",
+    "cz-jack-guard lease enp2s0.10", "systemctl start bluetooth", "/usr/sbin/iw dev wlan0 scan",
+    "czctl sim-sel", "cz-usb-gadget iso /home/kali/isos/kali-2026.1.iso",
+    "cz-usb-gadget loot /home/kali/isos/kali-loot-64m.img", "cz-flipper-gadget iso /home/kali/isos/boot+1.img",
+    "cz-flipper-gadget loot /home/kali/isos/loot_1.img", "cz-usb-gadget create-loot 64",
+    "cz-flipper-gadget create-loot 64",
     "cz-cap-uart on", "cz-cap-uart off", "cz-keyboard-layout set us",
     "cz-keyboard-layout set us intl", "dtoverlay spi0-spidev2-gpio22-overlay",
     "czctl sd-modes", "czctl release-hardware usb/1-1.2",
@@ -42,6 +46,10 @@ RESTRICTED = [
     "cz-keyboard-layout set ../us", "cz-jack-guard on ../eth0", "cz-jack-guard off -a",
     "czctl --panel", "czctl release-hardware usb/../1-1", "czctl release-hardware unknown",
     "systemctl start ssh", "systemd-run true", "sh -c true", "apt-get update",
+    "cz-usb-gadget iso /home/kali/isos/sub/disk.iso", "cz-usb-gadget iso /home/kali/isos/..",
+    "cz-usb-gadget iso /home/kali/isos/-x", "cz-flipper-gadget loot /home/kali/.ssh/id_ed25519",
+    "cz-usb-gadget iso /root/isos/disk.iso", "cz-flipper-gadget create-loot 4096",
+    "/usr/sbin/iw dev wlan0 set type monitor", "/usr/sbin/iw dev ../wlan0 scan", "czctl sim-sel esim",
     *(f"{cmd} extra" for cmd in ALLOWED if cmd != "cz-keyboard-layout set us"),
 ]
 
@@ -69,7 +77,8 @@ class Sudoers(unittest.TestCase):
         self.assertEqual(local, {r for r in rules if r.startswith("/usr/bin/cz-")})
         matched = set()
         for request in ALLOWED + RESTRICTED:
-            command, _, args = ("/usr/bin/" + request).partition(" ")
+            path = request if request.startswith("/") else "/usr/bin/" + request
+            command, _, args = path.partition(" ")
             matches = set()
             for rule in rules:
                 path, _, pattern = rule.partition(" ")
