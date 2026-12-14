@@ -314,11 +314,12 @@ show_all = sys.argv[3] == "1"
 
 def plain(note):
     """A release note as the panel can show it: the notes are written in Markdown for
-    the GitHub release page, and the panel's fonts have no backtick and no links."""
+    the GitHub release page, and the panel's fonts are printable ASCII without backticks."""
     s = " ".join(str(note).split())
     s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
     s = re.sub(r"(\*\*|__)(.+?)\1", r"\2", s)
-    return s.replace("`", "").strip()
+    s = s.replace("`", "")
+    return s.encode("ascii", "ignore").decode("ascii").strip()
 
 for m in items:
     bnum = int(m.get("build_num", 0))
@@ -558,6 +559,45 @@ restore_rollback_files() {
     elif [[ -x /usr/local/bin/cz-stealth ]]; then /usr/local/bin/cz-stealth apply >/dev/null 2>&1 || true; fi
 }
 
+wait_ota_units_idle() {
+    local _
+    for _ in $(seq 1 120); do
+        if ! systemctl is-active --quiet cz-ota-commit.service 2>/dev/null \
+            && ! systemctl is-active --quiet cz-ota-rollback.service 2>/dev/null; then
+            break
+        fi
+        sleep 0.5
+    done
+    systemctl reset-failed cz-ota-commit.service cz-ota-rollback.service 2>/dev/null || true
+}
+
+run_ota_commit_unit() {
+    local unit_name="$1"
+    local sub_action="$2"
+    local from_ui="$3"
+
+    wait_ota_units_idle
+    rm -f /run/cz-ota-commit.status /run/cz-ota-commit.done
+
+    if (( from_ui )); then
+        systemd-run --no-block --collect --unit="$unit_name" \
+            --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
+            /usr/bin/cz-ota "$sub_action" >/dev/null
+        local tick
+        for tick in $(seq 1 240); do
+            [[ -f /run/cz-ota-commit.done ]] && break
+            if (( tick >= 4 )) && ! systemctl is-active --quiet "${unit_name}.service" 2>/dev/null; then
+                break
+            fi
+            sleep 0.5
+        done
+    else
+        systemd-run --wait --collect --unit="$unit_name" \
+            --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
+            /usr/bin/cz-ota "$sub_action"
+    fi
+}
+
 commit_staged_internal() {
     rm -f /run/cz-ota-commit.status /run/cz-ota-commit.done
     if [[ ! -f "$STAGING_DIR/FILELIST.txt" ]]; then
@@ -787,22 +827,9 @@ EOF
     new_num="$(awk -F= '/^CZ_BUILD_NUM=/{gsub(/"/,"",$2); print $2}' "$new_release" 2>/dev/null || echo "$CUR_BUILD_NUM")"
 
     say_prog 95 5 "Installing & restarting shell" "${writing} files"
-    systemctl reset-failed cz-ota-commit.service 2>/dev/null || true
-    if (( from_ui )); then
-        systemd-run --no-block --collect --unit=cz-ota-commit \
-            --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-            /usr/bin/cz-ota _commit-staged >/dev/null
-        for _ in $(seq 1 30); do
-            [[ -f /run/cz-ota-commit.done ]] && break
-            sleep 0.5
-        done
-    else
-        systemd-run --wait --collect --unit=cz-ota-commit \
-            --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-            /usr/bin/cz-ota _commit-staged
-    fi
+    run_ota_commit_unit "cz-ota-commit" "_commit-staged" "$from_ui"
 
-    if [[ "$(cat /run/cz-ota-commit.status 2>/dev/null || echo ok)" != "ok" ]]; then
+    if [[ "$(cat /run/cz-ota-commit.status 2>/dev/null || echo failed)" != "ok" ]]; then
         echo "Update failed health check and rolled back to ${CUR_VERSION}" >&2
         exit 1
     fi
@@ -979,19 +1006,10 @@ if [[ "${1:-}" == --* ]]; then
         require_root --rollback $( (( FROM_UI )) && echo --from-ui )
         read_rollback_release
         [[ -n "$KEPT_BUILD_NUM" ]] || { echo "No earlier version is saved for rollback" >&2; exit 1; }
-        systemctl reset-failed cz-ota-rollback.service 2>/dev/null || true
-        if (( FROM_UI )); then
-            systemd-run --no-block --collect --unit=cz-ota-rollback \
-                --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-                /usr/bin/cz-ota _rollback-now >/dev/null
-            for _ in $(seq 1 20); do
-                [[ -f /run/cz-ota-commit.done ]] && break
-                sleep 0.5
-            done
-        else
-            systemd-run --wait --collect --unit=cz-ota-rollback \
-                --setenv="CZ_OTA_NO_RESTART=${CZ_OTA_NO_RESTART:-0}" \
-                /usr/bin/cz-ota _rollback-now
+        run_ota_commit_unit "cz-ota-rollback" "_rollback-now" "$FROM_UI"
+        if [[ "$(cat /run/cz-ota-commit.status 2>/dev/null || echo failed)" != "ok" ]]; then
+            echo "Rollback failed" >&2
+            exit 1
         fi
         echo "Kali is back at ${KEPT_VERSION} (${KEPT_BUILD_NUM})"
         exit 0
