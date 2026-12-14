@@ -36,4 +36,4 @@ If your device is already running Stock CardputerZero OS, you can install **Kali
 - **Web KVM (`:8899`)**: **Off by default**. Open `Network -> Web KVM`, set `Mode` to `USB` or `LAN`, and enter the PIN shown below it in your browser. See [Web KVM in a Browser](web-kvm.md).
 
 > [!IMPORTANT]
-> Like upstream Kali ARM images, SSH and passwordless `sudo` ship with `kali` / `kali`. Run `passwd` on first login to set your own password, and turn on **Stealth Mode** before connecting to untrusted networks.
+> Like upstream Kali ARM images, SSH and passwordless `sudo` ship with `kali` / `kali`. Run `passwd` on first login to set your own password. Before you leave the device somewhere, use [`Settings -> Security -> Hardening -> Harden`](security.md#harden-the-device). Turn on **Stealth Mode** before connecting to untrusted networks.
