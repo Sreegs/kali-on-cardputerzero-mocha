@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# cz-harden - Change the login password, how SSH logs in and whether sudo asks for
+# the password, for the czctl Security menu.
+#
+# Each change acts on the user that ran sudo ($SUDO_USER), never on root. A change
+# that could lock that user out is refused: SSH goes to keys only only when a key
+# is there for sshd to accept, every sshd change is tested before it is used, and
+# sudo asks for the password only while the user can still use sudo with it.
+# The device's own keyboard and Web KVM always stay a way back in.
+#
+# Usage (as root, through sudo):
+#   cz-harden password       # Read the new password from stdin, one line
+#   cz-harden ssh keys       # SSH takes keys only
+#   cz-harden ssh password   # SSH takes keys and passwords (the default)
+#   cz-harden ssh off        # Stop SSH, also at boot
+#   cz-harden ssh-keys USER  # List USER's usable SSH keys (no root needed for your own)
+#   cz-harden sudo ask       # sudo asks for the login password
+#   cz-harden sudo open      # sudo needs no password (the image default)
+#   cz-harden harden [password]
+#                            # sudo asks, and SSH takes keys only when a key is there.
+#                            # With "password", first set the new password from stdin.
+#   cz-harden undo           # The image defaults again: SSH on with passwords,
+#                            # password "kali", sudo needs no password. For testing.
+
+set -euo pipefail
+
+DROPIN=/etc/ssh/sshd_config.d/10-cz-harden.conf
+# Where the image grants sudo without a password (build.sh), and only there.
+NOPASSWD=/etc/sudoers.d/kali-nopasswd
+
+die() {
+    echo "cz-harden: $*" >&2
+    exit 1
+}
+
+target_user() {
+    local user="${SUDO_USER:-}"
+    [[ -n "$user" && "$user" != root ]] || die "run this through sudo, as the user to change"
+    getent passwd "$user" >/dev/null || die "no such user: $user"
+    printf '%s\n' "$user"
+}
+
+# A file or folder sshd's StrictModes accepts: owned by the user or root, and not
+# writable by group or others. A key file it refuses is no key at all.
+strict_ok() {
+    local path="$1" user="$2" owner mode
+    owner="$(stat -c %U "$path")"
+    mode="$(stat -c %a "$path")"
+    [[ "$owner" == "$user" || "$owner" == root ]] || return 1
+    (( (8#$mode & 8#022) == 0 ))
+}
+
+# Print the usable keys in USER's authorized_keys, as ssh-keygen -l does. Fail when
+# there are none, or when sshd would ignore the file.
+list_keys() {
+    local user="$1" home keys
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    keys="$home/.ssh/authorized_keys"
+    [[ -f "$keys" && ! -L "$keys" ]] || die "no SSH key for $user. Add one with ssh-copy-id first."
+    for path in "$home" "$home/.ssh" "$keys"; do
+        strict_ok "$path" "$user" || die "sshd ignores the keys: $path is writable by others"
+    done
+    ssh-keygen -l -f "$keys" 2>/dev/null | grep . || die "no usable SSH key in $keys"
+}
+
+# Test the configuration as ssh.service does before it starts. sshd wants its
+# privilege separation folder, which systemd removes while SSH is stopped.
+sshd_test() {
+    [[ -d /run/sshd ]] || install -d -m 755 /run/sshd
+    sshd -t
+}
+
+sshd_reload() {
+    if systemctl is-active --quiet ssh.service; then
+        systemctl reload ssh.service
+    fi
+}
+
+# What sshd will actually use for USER, after every Include.
+sshd_says() {
+    local user="$1" key="$2"
+    [[ -d /run/sshd ]] || install -d -m 755 /run/sshd
+    sshd -T -C "user=$user,host=localhost,addr=127.0.0.1" 2>/dev/null \
+        | awk -v k="$key" 'tolower($1) == k { print tolower($2); exit }'
+}
+
+ssh_keys() {
+    local user
+    user="$(target_user)"
+    list_keys "$user" >/dev/null
+    write_keys_only "$user"
+}
+
+write_keys_only() {
+    local user="$1"
+    local tmp had=0
+    tmp="$(mktemp "$DROPIN.XXXXXX")"
+    cat > "$tmp" <<'EOF'
+# Written by cz-harden (czctl: Settings > Security > SSH). SSH takes keys only.
+# Remove this file, or run `sudo cz-harden ssh password`, to allow passwords again.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+EOF
+    chmod 644 "$tmp"
+    # Keep a drop-in that is already there (keys only from before): a failure puts
+    # it back, not passwords. Not "*.conf", so sshd does not read the copy.
+    if [[ -e "$DROPIN" ]]; then
+        cp -p "$DROPIN" "$DROPIN.cz-old" || { rm -f "$tmp"; die "cannot keep a copy of $DROPIN"; }
+        had=1
+    fi
+    mv -f "$tmp" "$DROPIN"
+    if ! sshd_test || [[ "$(sshd_says "$user" passwordauthentication)" != no ]]; then
+        if (( had )); then mv -f "$DROPIN.cz-old" "$DROPIN"; else rm -f "$DROPIN"; fi
+        die "sshd did not take keys only; nothing changed"
+    fi
+    rm -f "$DROPIN.cz-old"
+    sshd_reload
+}
+
+ssh_password() {
+    rm -f "$DROPIN"
+    sshd_test || die "the sshd configuration has an error; fix it before SSH starts again"
+    sshd_reload
+}
+
+ssh_on() {
+    systemctl enable --now ssh.service >/dev/null 2>&1 || die "SSH did not start"
+}
+
+ssh_off() {
+    systemctl disable --now ssh.service >/dev/null 2>&1 || die "SSH did not stop"
+}
+
+# sudo for USER with no password, as USER would see it: cached answers are not used.
+sudo_open_for() {
+    runuser -u "$1" -- sudo -n -k /usr/bin/true </dev/null >/dev/null 2>&1
+}
+
+# sudo lets USER run anything as root, with or without a password.
+sudo_allowed_for() {
+    sudo -l -U "$1" /usr/bin/id >/dev/null 2>&1
+}
+
+# The grant line for USER, as build.sh writes it.
+grant_re() {
+    printf '^[[:space:]]*%s[[:space:]]+ALL[[:space:]]*=[[:space:]]*[(]ALL(:ALL)?[)][[:space:]]+NOPASSWD:[[:space:]]*ALL[[:space:]]*$' "$1"
+}
+
+# Put a new NOPASSWD file in place, checked by visudo first. The one it replaces
+# stays in $NOPASSWD.cz-old until the caller has checked the result.
+install_nopasswd() {
+    local new="$1"
+    chmod 440 "$new"
+    visudo -cqf "$new" >/dev/null || { rm -f "$new"; die "the new sudo rule did not parse; nothing changed"; }
+    if [[ -e "$NOPASSWD" ]]; then cp -p "$NOPASSWD" "$NOPASSWD.cz-old"; fi
+    mv -f "$new" "$NOPASSWD"
+}
+
+restore_nopasswd() {
+    if [[ -e "$NOPASSWD.cz-old" ]]; then
+        mv -f "$NOPASSWD.cz-old" "$NOPASSWD"
+    else
+        rm -f "$NOPASSWD"
+    fi
+}
+
+sudo_ask() {
+    local user="$1" status tmp re
+    sudo_open_for "$user" || return 0
+    # The password sudo will ask for must be one the user has.
+    status="$(passwd -S "$user" | awk '{ print $2 }')"
+    [[ "$status" == P ]] || die "$user has no usable password; set one first"
+    re="$(grant_re "$user")"
+    if [[ ! -f "$NOPASSWD" ]] || ! grep -Eq "$re" "$NOPASSWD"; then
+        die "sudo needs no password because of a rule outside $NOPASSWD; run sudo -l to find it"
+    fi
+    tmp="$(mktemp "$NOPASSWD.XXXXXX")"
+    awk -v re="$re" -v user="$user" '
+        $0 ~ re {
+            print "# cz-harden: sudo asks " user " for the password. To undo: sudo cz-harden sudo open"
+            print "#" $0
+            next
+        }
+        { print }' "$NOPASSWD" > "$tmp"
+    install_nopasswd "$tmp"
+    # Never leave a user who can no longer use sudo at all.
+    if ! sudo_allowed_for "$user"; then
+        restore_nopasswd
+        die "$user cannot use sudo with a password. Add $user to the sudo group first"
+    fi
+    if sudo_open_for "$user"; then
+        restore_nopasswd
+        die "sudo still needs no password because of another rule; run sudo -l to find it"
+    fi
+    rm -f "$NOPASSWD.cz-old"
+}
+
+sudo_open() {
+    local user="$1" tmp
+    sudo_open_for "$user" && return 0
+    tmp="$(mktemp "$NOPASSWD.XXXXXX")"
+    if [[ -f "$NOPASSWD" ]]; then
+        grep -v -e "^# cz-harden: sudo asks $user " -e "^#[[:space:]]*${user}[[:space:]]" "$NOPASSWD" > "$tmp" || true
+    fi
+    printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$user" >> "$tmp"
+    install_nopasswd "$tmp"
+    if ! sudo_open_for "$user"; then
+        restore_nopasswd
+        die "sudo still asks for the password because of another rule"
+    fi
+    rm -f "$NOPASSWD.cz-old"
+}
+
+# The preset: sudo asks for the password, and SSH takes keys only when a key is
+# there. With "password", the new password on stdin is set first. SSH that is off
+# stays off, with keys only for when it starts.
+harden() {
+    local user keys=0
+    user="$(target_user)"
+    # In a subshell: with no key, list_keys ends with die, which would end the
+    # whole preset here.
+    if (list_keys "$user") >/dev/null 2>&1; then keys=1; fi
+    # The new password before sudo asks: if setting it fails, sudo is not left
+    # asking for the password everyone knows.
+    if [[ "${1:-}" == password ]]; then set_password; fi
+    sudo_ask "$user"
+    if (( keys )); then
+        write_keys_only "$user"
+        echo "ssh: keys only"
+    else
+        echo "ssh: unchanged, no key"
+    fi
+}
+
+# Back to the image as built: SSH on and taking passwords, the password everyone
+# knows, and sudo with no password. sudo goes last: if a step before it fails, sudo
+# still asks for the password.
+undo() {
+    local user
+    user="$(target_user)"
+    ssh_password
+    ssh_on
+    printf '%s:%s\n' "$user" kali | chpasswd || die "chpasswd failed"
+    sudo_open "$user"
+}
+
+set_password() {
+    local user pw=""
+    user="$(target_user)"
+    # Read from the pipe into this shell only: printf is a builtin, so the password
+    # is never in a command line.
+    IFS= read -r pw || [[ -n "$pw" ]] || die "no password on stdin"
+    [[ -n "$pw" ]] || die "the password is empty"
+    (( ${#pw} <= 255 )) || die "the password is too long"
+    printf '%s:%s\n' "$user" "$pw" | chpasswd || die "chpasswd failed"
+    pw=""
+}
+
+[[ $EUID -eq 0 || "${1:-}" == ssh-keys ]] || die "run this as root"
+
+case "${1:-}" in
+    password) set_password ;;
+    ssh)
+        case "${2:-}" in
+            keys) ssh_keys; ssh_on ;;
+            password) ssh_password; ssh_on ;;
+            off) ssh_off ;;
+            *) die "usage: cz-harden ssh keys|password|off" ;;
+        esac
+        ;;
+    ssh-keys)
+        [[ -n "${2:-}" ]] || die "usage: cz-harden ssh-keys USER"
+        list_keys "$2"
+        ;;
+    sudo)
+        case "${2:-}" in
+            ask) sudo_ask "$(target_user)" ;;
+            open) sudo_open "$(target_user)" ;;
+            *) die "usage: cz-harden sudo ask|open" ;;
+        esac
+        ;;
+    harden) harden "${2:-}" ;;
+    undo) undo ;;
+    *) die "usage: cz-harden password | ssh keys|password|off | ssh-keys USER | sudo ask|open | harden [password] | undo" ;;
+esac
