@@ -819,8 +819,8 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/xdg/mimeapps.list" \
     "$PAYLOAD/etc/xdg/mimeapps.list"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/ov-config.yaml" \
     "$PAYLOAD/etc/czctl/ov-config.yaml"
-# Chawan and tealdeer are extra packages, from Settings > Extra Packages: their
-# settings, start page and search helper come here for when they are installed.
+# Chawan and tealdeer are extra packages, from Settings > Extra Packages:
+# their settings, start page and search/help helpers come here for when they are installed.
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/tealdeer/config.toml" \
     "$PAYLOAD/etc/czctl/tealdeer/config.toml"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/chawan/config.toml" \
@@ -829,6 +829,8 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/browser/start.html" \
     "$PAYLOAD/usr/share/czctl/browser/start.html"
 install -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/chawan/cgi-bin/cz-search" \
     "$PAYLOAD/usr/lib/czctl/chawan/cgi-bin/cz-search"
+install -m 755 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/chawan/cgi-bin/cz-help" \
+    "$PAYLOAD/usr/lib/czctl/chawan/cgi-bin/cz-help"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/czctl/shell-integration.sh" \
     "$PAYLOAD/etc/czctl/shell-integration.sh"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/profile.d/cz-cli-qol.sh" \

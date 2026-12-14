@@ -1,0 +1,1276 @@
+#!/usr/bin/env python3
+"""cz-help — Chawan local CGI viewer for Kali Cyberdeck Edition documentation.
+
+Fetches raw Markdown and documentation images from GitHub (`raw.githubusercontent.com`)
+for the device's installed commit (falling back to `CZ_VERSION` or `main` when testing
+an unpushed local build), converts Markdown (tables, headings with `#id` anchors, and
+inline HTML) via Chawan's `md2html`, rewrites relative `.md` links to `cgi-bin:cz-help`,
+and embeds resized/cached `data:image/...;base64,...` inline images (working cleanly
+within Chawan's `cgi-bin:` subresource sandbox and `cz-term` Kitty/Sixel graphics).
+
+Usage inside Chawan:
+  cgi-bin:cz-help
+  cgi-bin:cz-help?p=docs/controls.md
+  cgi-bin:cz-help?ref=main&p=docs/security.md
+"""
+
+from __future__ import annotations
+
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import html
+from html.parser import HTMLParser
+import io
+import os
+from pathlib import Path
+import posixpath
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Callable
+import urllib.error
+import urllib.parse
+import urllib.request
+
+REPO = "on-my-machine-works/kali-on-cardputerzero"
+RAW_HOST = "raw.githubusercontent.com"
+RAW_BASE = f"https://{RAW_HOST}/{REPO}"
+DEFAULT_PAGE = "docs/README.md"
+CACHE_TTL_SECS = 900
+IMAGE_CACHE_TTL_SECS = 86400
+FETCH_TIMEOUT_SECS = 12
+MAX_DISPLAY_IMG_WIDTH = 288
+MAX_DOC_BYTES = 2 * 1024 * 1024
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_IMAGE_PIXELS = 12_000_000
+MAX_IMAGES_PER_PAGE = 32
+IMAGE_FETCH_WORKERS = 4
+
+_REF_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_STRIP_ELEMENTS = frozenset({"script", "iframe", "object", "embed"})
+_VOID_STRIP_ELEMENTS = frozenset({"embed"})
+
+IMAGE_CONTENT_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+}
+
+_ORIG_GETADDRINFO = socket.getaddrinfo
+
+
+class _FetchTooLargeError(ValueError):
+    """Raised when an HTTP response exceeds the configured byte budget."""
+
+
+class _NetworkFetchError(OSError):
+    """Raised when an HTTP request fails due to connectivity, DNS, or timeout."""
+
+
+def _ipv4_first_getaddrinfo(
+    host: str | bytes | None,
+    port: str | bytes | int | None,
+    family: int = 0,
+    type_: int = 0,
+    proto: int = 0,
+    flags: int = 0,
+):
+    """Order IPv4 addresses ahead of IPv6 while retaining IPv6 fallback."""
+    res = _ORIG_GETADDRINFO(host, port, family, type_, proto, flags)
+    v4 = [item for item in res if item[0] == socket.AF_INET]
+    other = [item for item in res if item[0] != socket.AF_INET]
+    return v4 + other
+
+
+socket.getaddrinfo = _ipv4_first_getaddrinfo  # type: ignore[assignment]
+
+_TLS_LOCAL = threading.local()
+try:
+    import requests as _requests  # type: ignore[import-not-found]
+except Exception:  # noqa: BLE001
+    _requests = None
+
+
+def _http_get_bytes(url: str, max_bytes: int = MAX_DOC_BYTES) -> tuple[int, bytes]:
+    """Stream `url` up to `max_bytes`, reusing per-thread TLS Keep-Alive sessions."""
+    headers = {"User-Agent": "Kali-Cyberdeck-cz-help/1.0"}
+    if _requests is not None and not hasattr(urllib.request.urlopen, "_mock_name"):
+        sess = getattr(_TLS_LOCAL, "session", None)
+        if sess is None:
+            sess = _requests.Session()
+            _TLS_LOCAL.session = sess
+        try:
+            with sess.get(
+                url, headers=headers, timeout=FETCH_TIMEOUT_SECS, stream=True
+            ) as resp:
+                status = int(resp.status_code)
+                if status != 200:
+                    return status, b""
+                clen = str(resp.headers.get("Content-Length", "")).strip()
+                if clen.isdigit() and int(clen) > max_bytes:
+                    raise _FetchTooLargeError(f"Response exceeds {max_bytes} bytes")
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise _FetchTooLargeError(f"Response exceeds {max_bytes} bytes")
+                    chunks.append(chunk)
+                return status, b"".join(chunks)
+        except _FetchTooLargeError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise _NetworkFetchError(str(exc)) from exc
+
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_SECS) as resp:
+            st = getattr(resp, "status", 200)
+            code = st if isinstance(st, int) else 200
+            if code != 200:
+                return code, b""
+            hdrs = getattr(resp, "headers", None)
+            if hdrs is not None and hasattr(hdrs, "get"):
+                clen = str(hdrs.get("Content-Length") or "").strip()
+                if clen.isdigit() and int(clen) > max_bytes:
+                    raise _FetchTooLargeError(f"Response exceeds {max_bytes} bytes")
+            chunks = []
+            total = 0
+            while True:
+                block = resp.read(65536)
+                if not block:
+                    break
+                total += len(block)
+                if total > max_bytes:
+                    raise _FetchTooLargeError(f"Response exceeds {max_bytes} bytes")
+                chunks.append(block)
+            return code, b"".join(chunks)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        exc.close()
+        return code, b""
+    except _FetchTooLargeError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _NetworkFetchError(str(exc)) from exc
+
+
+def parse_cz_release(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip().strip("\"'").strip()
+    return out
+
+
+def read_cz_release(path: str = "/etc/cz-release") -> dict[str, str]:
+    try:
+        return parse_cz_release(Path(path).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return {}
+
+
+def clean_ref(ref: str) -> str:
+    val = ref.strip()
+    if val.endswith("-dirty"):
+        val = val[:-6]
+    if not val or val == "unknown" or not _REF_RE.match(val):
+        return ""
+    return val
+
+
+_SYNTH_DATE_VER_RE = re.compile(r"^v20\d{2}\.\d{2}\.\d{2}$")
+
+
+def candidate_refs(requested_ref: str, cz_rel: dict[str, str]) -> list[str]:
+    refs: list[str] = []
+    ver = clean_ref(cz_rel.get("CZ_VERSION", ""))
+    if _SYNTH_DATE_VER_RE.match(ver):
+        ver = ""
+    for cand in (
+        clean_ref(requested_ref),
+        clean_ref(cz_rel.get("CZ_COMMIT", "")),
+        ver,
+        "main",
+    ):
+        if cand and cand not in refs:
+            refs.append(cand)
+    return refs
+
+
+def normalize_repo_path(raw_path: str) -> str:
+    cleaned = urllib.parse.unquote(raw_path or "").strip().replace("\\", "/")
+    cleaned = cleaned.lstrip("/")
+    if not cleaned or cleaned == ".":
+        return DEFAULT_PAGE
+    if cleaned.endswith("/"):
+        cleaned = cleaned.rstrip("/") + "/README.md"
+    norm = posixpath.normpath(cleaned)
+    if norm in ("", "."):
+        return "README.md"
+    if norm.startswith("/") or norm == ".." or norm.startswith("../") or "/../" in f"/{norm}/":
+        return DEFAULT_PAGE
+    if norm == "docs":
+        return "docs/README.md"
+    return norm
+
+
+def image_content_type(repo_path: str) -> str | None:
+    _, ext = posixpath.splitext(repo_path.lower())
+    return IMAGE_CONTENT_TYPES.get(ext)
+
+
+def is_doc_path(repo_path: str) -> bool:
+    low = repo_path.lower()
+    base = posixpath.basename(repo_path)
+    return low.endswith(".md") or base in ("LICENSE", "NOTICE", "copyright")
+
+
+def build_cgi_href(ref: str, repo_path: str, fragment: str = "") -> str:
+    q_ref = urllib.parse.quote(ref, safe="")
+    q_path = urllib.parse.quote(repo_path, safe="/._-")
+    url = f"cgi-bin:cz-help?ref={q_ref}&p={q_path}"
+    if fragment:
+        url += f"#{fragment}"
+    return url
+
+
+def build_raw_url(ref: str, repo_path: str) -> str:
+    q_ref = urllib.parse.quote(ref, safe="._-")
+    q_path = urllib.parse.quote(repo_path, safe="/._-")
+    return f"{RAW_BASE}/{q_ref}/{q_path}"
+
+
+def resolve_relative_repo_path(current_page: str, rel_target: str) -> str | None:
+    cleaned = (rel_target or "").strip().replace("\\", "/")
+    if not cleaned:
+        return None
+    if cleaned.startswith("/"):
+        joined = cleaned.lstrip("/")
+    else:
+        cur_dir = posixpath.dirname(current_page)
+        joined = posixpath.join(cur_dir, cleaned) if cur_dir else cleaned
+    if not joined or joined == ".":
+        return "README.md"
+    if joined.endswith("/"):
+        joined = joined.rstrip("/") + "/README.md"
+    norm = posixpath.normpath(joined)
+    if norm in ("", "."):
+        return "README.md"
+    if norm.startswith("/") or norm == ".." or norm.startswith("../") or "/../" in f"/{norm}/":
+        return None
+    if norm == "docs":
+        return "docs/README.md"
+    return norm
+
+
+def resolve_repo_image_path(src: str, current_page: str, ref: str) -> tuple[str, str] | None:
+    """Resolve `src` to `(effective_ref, repo_image_path)` if it points to a repo image."""
+    raw = src.strip()
+    if not raw:
+        return None
+    parsed = urllib.parse.urlsplit(raw)
+    scheme = parsed.scheme.lower()
+    if scheme in ("data", "cgi-bin"):
+        return None
+    if scheme in ("http", "https"):
+        host = parsed.netloc.lower()
+        if host == RAW_HOST and parsed.path.startswith(f"/{REPO}/"):
+            rest = parsed.path[len(f"/{REPO}/") :]
+            parts = rest.split("/", 1)
+            if len(parts) == 2:
+                gh_ref = clean_ref(parts[0]) or ref
+                norm = normalize_repo_path(parts[1])
+                if image_content_type(norm):
+                    return (gh_ref, norm)
+        if host == "github.com" and parsed.path.startswith(f"/{REPO}/"):
+            rest = parsed.path[len(f"/{REPO}/") :]
+            parts = rest.split("/", 2)
+            if len(parts) == 3 and parts[0] in ("blob", "raw"):
+                gh_ref = clean_ref(parts[1]) or ref
+                norm = normalize_repo_path(parts[2])
+                if image_content_type(norm):
+                    return (gh_ref, norm)
+        return None
+    if scheme:
+        return None
+    rel_path = urllib.parse.unquote(parsed.path)
+    resolved = resolve_relative_repo_path(current_page, rel_path)
+    if not resolved or not image_content_type(resolved):
+        return None
+    return (ref, resolved)
+
+
+def rewrite_href(href: str, current_page: str, ref: str) -> str:
+    raw = href.strip()
+    if not raw or raw.startswith("#"):
+        return raw or href
+    parsed = urllib.parse.urlsplit(raw)
+    scheme = parsed.scheme.lower()
+    if scheme in ("javascript", "vbscript", "data", "file"):
+        return "#"
+    if scheme in ("cgi-bin", "about", "man", "mailto"):
+        return raw
+    if scheme in ("http", "https"):
+        gh_prefix = f"/{REPO}/"
+        if parsed.netloc.lower() == "github.com" and parsed.path.startswith(gh_prefix):
+            rest = parsed.path[len(gh_prefix) :]
+            parts = rest.split("/", 2)
+            if len(parts) >= 2 and parts[0] in ("blob", "tree"):
+                gh_ref = clean_ref(parts[1]) or ref
+                gh_sub = parts[2] if len(parts) == 3 else "README.md"
+                norm = normalize_repo_path(gh_sub)
+                if parts[0] == "tree" and norm == "docs":
+                    norm = "docs/README.md"
+                if is_doc_path(norm) or (parts[0] == "tree" and gh_sub.rstrip("/") in ("", "docs")):
+                    return build_cgi_href(gh_ref, norm, parsed.fragment)
+        return raw
+    if scheme:
+        return raw
+
+    rel_path = urllib.parse.unquote(parsed.path)
+    if not rel_path:
+        return f"#{parsed.fragment}" if parsed.fragment else raw
+    resolved = resolve_relative_repo_path(current_page, rel_path)
+    if not resolved:
+        return raw
+    if is_doc_path(resolved):
+        return build_cgi_href(ref, resolved, parsed.fragment)
+    raw_url = build_raw_url(ref, resolved)
+    return f"{raw_url}#{parsed.fragment}" if parsed.fragment else raw_url
+
+
+def _has_raster_magic(raw_bytes: bytes) -> bool:
+    return (
+        raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        or raw_bytes.startswith(b"\xff\xd8\xff")
+        or raw_bytes.startswith((b"GIF87a", b"GIF89a"))
+        or (len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP")
+    )
+
+
+def encode_image_data_uri(
+    raw_bytes: bytes, mime: str, max_width: int = MAX_DISPLAY_IMG_WIDTH
+) -> str | None:
+    """Downsize raster/GIF images to CardputerZero panel width and encode a `data:` URI."""
+    if not raw_bytes or len(raw_bytes) > MAX_IMAGE_BYTES:
+        return None
+    if mime == "image/svg+xml":
+        if len(raw_bytes) > MAX_DOC_BYTES:
+            return None
+        low_svg = raw_bytes.lower()
+        if b"<svg" not in low_svg or b"<script" in low_svg:
+            return None
+        b64_svg = base64.b64encode(raw_bytes).decode("ascii")
+        return f"data:image/svg+xml;base64,{b64_svg}"
+
+    try:
+        from PIL import Image  # type: ignore[import-not-found]
+    except ImportError:
+        if len(raw_bytes) <= 512 * 1024 and _has_raster_magic(raw_bytes):
+            b64_raw = base64.b64encode(raw_bytes).decode("ascii")
+            return f"data:{mime};base64,{b64_raw}"
+        return None
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            w, h = im.size
+            if w <= 0 or h <= 0 or (w * h) > MAX_IMAGE_PIXELS:
+                return None
+            if getattr(im, "is_animated", False):
+                im.seek(0)
+            needs_convert = mime == "image/gif" or w > max_width
+            if needs_convert:
+                if w > max_width:
+                    new_h = max(1, round(h * (max_width / w)))
+                    resample = getattr(Image, "Resampling", Image).LANCZOS
+                    im_out = im.convert("RGBA" if "A" in im.getbands() else "RGB").resize(
+                        (max_width, new_h), resample
+                    )
+                else:
+                    im_out = im.convert("RGBA" if "A" in im.getbands() else "RGB")
+                buf = io.BytesIO()
+                if im_out.mode == "RGB" and mime == "image/jpeg":
+                    im_out.save(buf, format="JPEG", quality=82, optimize=True)
+                    out_mime = "image/jpeg"
+                else:
+                    im_out.save(buf, format="PNG", optimize=True)
+                    out_mime = "image/png"
+                out_bytes = buf.getvalue()
+            else:
+                out_bytes = raw_bytes
+                out_mime = mime
+    except Exception:  # noqa: BLE001
+        return None
+
+    b64 = base64.b64encode(out_bytes).decode("ascii")
+    return f"data:{out_mime};base64,{b64}"
+
+
+def _cell_width_from_attrs(attrs: list[tuple[str, str | None]]) -> int:
+    cell_w = MAX_DISPLAY_IMG_WIDTH
+    for k, v in attrs:
+        if k.lower() == "width" and v and v.strip().endswith("%"):
+            num = v.strip()[:-1].strip()
+            if num.isdigit():
+                pct = max(15, min(100, int(num)))
+                cell_w = max(64, round(MAX_DISPLAY_IMG_WIDTH * pct / 100) - 8)
+    return cell_w
+
+
+class _TableWidthTracker:
+    """Track active `<td>`/`<th>` cell widths even when optional `</td>`/`</tr>` tags are omitted."""
+
+    def __init__(self) -> None:
+        # Stack of tables; each entry holds `[current_cell_width | None]`.
+        self._tables: list[list[int | None]] = []
+
+    def current_max_w(self) -> int:
+        if self._tables and self._tables[-1][0] is not None:
+            return self._tables[-1][0]
+        return MAX_DISPLAY_IMG_WIDTH
+
+    def on_start(self, low_tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if low_tag == "table":
+            self._tables.append([None])
+        elif low_tag == "tr":
+            if not self._tables:
+                self._tables.append([None])
+            else:
+                self._tables[-1][0] = None
+        elif low_tag in ("td", "th"):
+            if not self._tables:
+                self._tables.append([None])
+            self._tables[-1][0] = _cell_width_from_attrs(attrs)
+
+    def on_end(self, low_tag: str) -> None:
+        if low_tag in ("td", "th") and self._tables:
+            self._tables[-1][0] = None
+        elif low_tag == "tr" and self._tables:
+            self._tables[-1][0] = None
+        elif low_tag == "table" and self._tables:
+            self._tables.pop()
+
+
+class _ImageCollector(HTMLParser):
+    """Collect unique `(ref, repo_path, max_width)` repo images referenced by `<img>` tags."""
+
+    def __init__(self, current_page: str, ref: str) -> None:
+        super().__init__(convert_charrefs=False)
+        self.current_page = current_page
+        self.ref = ref
+        self.targets: list[tuple[str, str, int]] = []
+        self._seen: set[tuple[str, str, int]] = set()
+        self._seen_assets: set[tuple[str, str]] = set()
+        self._tables = _TableWidthTracker()
+        self._suppress_depth = 0
+
+    def _check_img(self, attrs: list[tuple[str, str | None]]) -> None:
+        if self._suppress_depth > 0:
+            return
+        for k, v in attrs:
+            if k.lower() == "src" and v:
+                resolved = resolve_repo_image_path(v, self.current_page, self.ref)
+                if resolved:
+                    asset = (resolved[0], resolved[1])
+                    if asset not in self._seen_assets and len(self._seen_assets) >= MAX_IMAGES_PER_PAGE:
+                        return
+                    self._seen_assets.add(asset)
+                    key = (resolved[0], resolved[1], self._tables.current_max_w())
+                    if key not in self._seen:
+                        self._seen.add(key)
+                        self.targets.append(key)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if low in _STRIP_ELEMENTS:
+            if low not in _VOID_STRIP_ELEMENTS:
+                self._suppress_depth += 1
+            return
+        self._tables.on_start(low, attrs)
+        if low == "img":
+            self._check_img(attrs)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if low in _STRIP_ELEMENTS:
+            return
+        if low == "img":
+            self._check_img(attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        low = tag.lower()
+        if low in _STRIP_ELEMENTS and low not in _VOID_STRIP_ELEMENTS:
+            if self._suppress_depth > 0:
+                self._suppress_depth -= 1
+            return
+        self._tables.on_end(low)
+
+
+class _DocHTMLRewriter(HTMLParser):
+    """Rewrite `<a href>` and inline `<img src="data:...">` for Chawan `cgi-bin:` view."""
+
+    def __init__(
+        self,
+        current_page: str,
+        ref: str,
+        image_map: dict[tuple[str, str, int], str],
+    ) -> None:
+        super().__init__(convert_charrefs=False)
+        self.current_page = current_page
+        self.ref = ref
+        self.image_map = image_map
+        self.out: list[str] = []
+        self.title: str = ""
+        self._in_h1 = False
+        self._h1_parts: list[str] = []
+        self._tables = _TableWidthTracker()
+        self._suppress_depth = 0
+
+    def _format_attrs(
+        self, tag: str, attrs: list[tuple[str, str | None]], self_closing: bool = False
+    ) -> str:
+        low = tag.lower()
+        if low == "img":
+            attr_map = {k.lower(): v for k, v in attrs if v is not None}
+            raw_src = attr_map.get("src", "").strip()
+            alt = attr_map.get("alt", "").strip()
+
+            if raw_src.lower().startswith("data:image/") and len(raw_src) <= MAX_DOC_BYTES:
+                new_src: str | None = raw_src
+            else:
+                target = resolve_repo_image_path(raw_src, self.current_page, self.ref)
+                new_src = (
+                    self.image_map.get((target[0], target[1], self._tables.current_max_w()))
+                    if target
+                    else None
+                )
+
+            if not new_src:
+                return f"[{html.escape(alt)}]" if alt else ""
+
+            rendered_img: list[str] = []
+            for name, val in attrs:
+                alow = name.lower()
+                if alow.startswith("on"):
+                    continue
+                if val is None:
+                    rendered_img.append(name)
+                    continue
+                if alow == "src":
+                    val = new_src
+                elif alow in ("width", "height"):
+                    # Drop HTML width/height attributes: Pillow already downsizes every
+                    # embedded image to the exact target cell/panel pixel width, and
+                    # percentage/CSS overrides collapse image height in Chawan.
+                    continue
+                rendered_img.append(f'{name}="{html.escape(val, quote=True)}"')
+            attr_str = (" " + " ".join(rendered_img)) if rendered_img else ""
+            slash = " /" if self_closing else ""
+            return f"<{tag}{attr_str}{slash}>"
+
+        rendered: list[str] = []
+        for name, val in attrs:
+            alow = name.lower()
+            if alow.startswith("on"):
+                continue
+            # Chawan's inline-centering layout collapses embedded `<img>` height inside
+            # `<p align="center">` and `<td align="center">`; drop HTML `align` on block
+            # wrappers and table cells so inline screenshots render at full height.
+            if low in ("p", "div", "td", "th", "tr", "table") and alow == "align":
+                continue
+            if val is None:
+                rendered.append(name)
+                continue
+            new_val = val
+            if low == "a" and alow == "href":
+                new_val = rewrite_href(val, self.current_page, self.ref)
+            rendered.append(f'{name}="{html.escape(new_val, quote=True)}"')
+        attr_str = (" " + " ".join(rendered)) if rendered else ""
+        slash = " /" if self_closing else ""
+        return f"<{tag}{attr_str}{slash}>"
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if low in _STRIP_ELEMENTS:
+            if low not in _VOID_STRIP_ELEMENTS:
+                self._suppress_depth += 1
+            return
+        if self._suppress_depth > 0:
+            return
+        if low == "h1" and not self.title:
+            self._in_h1 = True
+            self._h1_parts = []
+        self._tables.on_start(low, attrs)
+        self.out.append(self._format_attrs(tag, attrs, self_closing=False))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if low in _STRIP_ELEMENTS or self._suppress_depth > 0:
+            return
+        self.out.append(self._format_attrs(tag, attrs, self_closing=True))
+
+    def handle_endtag(self, tag: str) -> None:
+        low = tag.lower()
+        if low in _STRIP_ELEMENTS:
+            if low not in _VOID_STRIP_ELEMENTS and self._suppress_depth > 0:
+                self._suppress_depth -= 1
+            return
+        if self._suppress_depth > 0:
+            return
+        if low == "h1" and self._in_h1:
+            self._in_h1 = False
+            candidate = "".join(self._h1_parts).lstrip("#").strip()
+            if candidate:
+                self.title = candidate
+        self._tables.on_end(low)
+        self.out.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if self._suppress_depth > 0:
+            return
+        if self._in_h1:
+            self._h1_parts.append(data)
+        self.out.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if self._suppress_depth == 0:
+            if self._in_h1:
+                self._h1_parts.append(html.unescape(f"&{name};"))
+            self.out.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if self._suppress_depth == 0:
+            if self._in_h1:
+                self._h1_parts.append(html.unescape(f"&#{name};"))
+            self.out.append(f"&#{name};")
+
+    def handle_comment(self, data: str) -> None:
+        if self._suppress_depth == 0:
+            self.out.append(f"<!--{data}-->")
+
+
+def find_md2html() -> str | None:
+    candidates: list[str] = []
+    libexec = os.environ.get("CHA_LIBEXEC_DIR", "").strip()
+    if libexec:
+        candidates.append(os.path.join(libexec, "md2html"))
+    candidates.extend(
+        (
+            "/usr/libexec/chawan/md2html",
+            "/usr/lib/chawan/md2html",
+            "/usr/local/libexec/chawan/md2html",
+        )
+    )
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def _slugify(text: str) -> str:
+    plain = re.sub(r"<[^>]+>", "", text)
+    plain = re.sub(r"[`*_~]", "", plain).strip().lower()
+    plain = re.sub(r"[^a-z0-9\s-]", "", plain)
+    return re.sub(r"[\s]+", "-", plain)
+
+
+def _inline_md_fallback(text: str) -> str:
+    """Minimal inline Markdown converter used only when Chawan's md2html is absent."""
+    tokens: list[str] = []
+
+    def stash(fragment: str) -> str:
+        idx = len(tokens)
+        tokens.append(fragment)
+        return f"\x00T{idx}\x00"
+
+    text = re.sub(
+        r"`([^`]+)`",
+        lambda m: stash(f"<code>{html.escape(m.group(1))}</code>"),
+        text,
+    )
+    text = re.sub(
+        r"!\[([^\]]*)\]\(([^)]+)\)",
+        lambda m: stash(
+            f'<img src="{html.escape(m.group(2), quote=True)}" '
+            f'alt="{html.escape(m.group(1), quote=True)}">'
+        ),
+        text,
+    )
+    text = re.sub(
+        r"\[([^\]]+)\]\(([^)]+)\)",
+        lambda m: stash(
+            f'<a href="{html.escape(m.group(2), quote=True)}">{_inline_md_fallback(m.group(1))}</a>'
+        ),
+        text,
+    )
+    escaped = html.escape(text, quote=False)
+    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", escaped)
+    escaped = re.sub(r"\*([^*]+)\*", r"<i>\1</i>", escaped)
+    for idx in range(len(tokens) - 1, -1, -1):
+        escaped = escaped.replace(f"\x00T{idx}\x00", tokens[idx])
+    return escaped
+
+
+def fallback_md_to_html(md_text: str) -> str:
+    """Pure-Python GFM fallback (headings, pipe tables, code fences, lists, HTML)."""
+    lines = md_text.splitlines()
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        m_fence = re.match(r"^(\s*)(`{3,}|~{3,})", line)
+        if m_fence:
+            fence = m_fence.group(2)
+            i += 1
+            code_lines: list[str] = []
+            while i < n and not lines[i].lstrip().startswith(fence):
+                code_lines.append(html.escape(lines[i]))
+                i += 1
+            i += 1
+            out.append("<pre><code>" + "\n".join(code_lines) + "</code></pre>")
+            continue
+        m_head = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if m_head:
+            lvl = len(m_head.group(1))
+            raw_title = m_head.group(2).strip()
+            slug = _slugify(raw_title)
+            out.append(f'<h{lvl} id="{slug}">{_inline_md_fallback(raw_title)}</h{lvl}>')
+            i += 1
+            continue
+        if (
+            "|" in line
+            and i + 1 < n
+            and re.match(r"^\s*\|?[\s:-]+\|[\s|:-]*$", lines[i + 1])
+        ):
+            def split_cells(row_line: str) -> list[str]:
+                s = row_line.strip()
+                if s.startswith("|"):
+                    s = s[1:]
+                if s.endswith("|"):
+                    s = s[:-1]
+                return [c.strip() for c in s.split("|")]
+
+            headers = split_cells(line)
+            i += 2
+            t_rows = [
+                "<table border><tr>"
+                + "".join(f"<th>{_inline_md_fallback(h)}</th>" for h in headers)
+                + "</tr>"
+            ]
+            while i < n and "|" in lines[i] and lines[i].strip():
+                cells = split_cells(lines[i])
+                t_rows.append(
+                    "<tr>"
+                    + "".join(f"<td>{_inline_md_fallback(c)}</td>" for c in cells)
+                    + "</tr>"
+                )
+                i += 1
+            t_rows.append("</table>")
+            out.append("\n".join(t_rows))
+            continue
+        if re.match(
+            r"^\s*</?(table|tr|td|th|p|div|img|sub|b|ul|ol|li|hr|blockquote)\b", line, re.I
+        ):
+            out.append(line)
+            i += 1
+            continue
+        if re.match(r"^\s*[-*]\s+", line):
+            items = ["<ul>"]
+            while i < n and re.match(r"^\s*[-*]\s+", lines[i]):
+                item_txt = re.sub(r"^\s*[-*]\s+", "", lines[i])
+                items.append(f"<li>{_inline_md_fallback(item_txt)}</li>")
+                i += 1
+            items.append("</ul>")
+            out.append("\n".join(items))
+            continue
+        if re.match(r"^\s*\d+\.\s+", line):
+            items = ["<ol>"]
+            while i < n and re.match(r"^\s*\d+\.\s+", lines[i]):
+                item_txt = re.sub(r"^\s*\d+\.\s+", "", lines[i])
+                items.append(f"<li>{_inline_md_fallback(item_txt)}</li>")
+                i += 1
+            items.append("</ol>")
+            out.append("\n".join(items))
+            continue
+        if line.lstrip().startswith(">"):
+            q_lines: list[str] = []
+            while i < n and lines[i].lstrip().startswith(">"):
+                q = re.sub(r"^\s*>\s?", "", lines[i])
+                q = re.sub(r"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*", r"**\1:** ", q)
+                q_lines.append(_inline_md_fallback(q))
+                i += 1
+            out.append("<blockquote>" + " ".join(q_lines) + "</blockquote>")
+            continue
+        if not line.strip():
+            i += 1
+            continue
+        p_lines = [_inline_md_fallback(line)]
+        i += 1
+        while (
+            i < n
+            and lines[i].strip()
+            and not re.match(
+                r"^(#{1,6}\s|\s*[-*]\s|\s*\d+\.\s|\s*>|\s*`{3,}|\s*</?(table|p|div)\b)",
+                lines[i],
+                re.I,
+            )
+        ):
+            p_lines.append(_inline_md_fallback(lines[i]))
+            i += 1
+        out.append("<p>" + " ".join(p_lines) + "</p>")
+    return "\n".join(out)
+
+
+def preprocess_gfm_alerts(md_text: str) -> str:
+    return re.sub(
+        r"^(\s*>\s*)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$",
+        r"\1**\2**",
+        md_text,
+        flags=re.M,
+    )
+
+
+def markdown_to_html_body(md_text: str, md2html_bin: str | None = None) -> str:
+    prepared = preprocess_gfm_alerts(md_text)
+    converter = md2html_bin if md2html_bin is not None else find_md2html()
+    if converter:
+        proc = subprocess.run(
+            [converter],
+            input=prepared.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return proc.stdout.decode("utf-8", errors="replace")
+    return fallback_md_to_html(prepared)
+
+
+def cache_root() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME", "").strip() or os.path.expanduser("~/.cache")
+    return Path(base) / "czctl" / "help"
+
+
+def cache_file(ref: str, repo_path: str) -> Path:
+    """Map `(ref, repo_path)` strictly beneath `cache_root()/<safe_ref>/`."""
+    safe_ref = clean_ref(ref) or "main"
+    rel = (repo_path or "").strip().replace("\\", "/")
+    if not rel or rel.startswith("/"):
+        raise ValueError(f"Unsafe cache path: {repo_path!r}")
+    norm = posixpath.normpath(rel)
+    if (
+        not norm
+        or norm in (".", "..")
+        or norm.startswith("/")
+        or norm.startswith("../")
+        or "/../" in f"/{norm}/"
+    ):
+        raise ValueError(f"Unsafe cache path: {repo_path!r}")
+    ref_root = (cache_root() / safe_ref).resolve()
+    target = (ref_root / norm).resolve()
+    if target == ref_root or not target.is_relative_to(ref_root):
+        raise ValueError(f"Cache path escapes cache root: {repo_path!r}")
+    return target
+
+
+def _atomic_write_bytes(dest: Path, data: bytes) -> None:
+    """Thread- and process-safe atomic file write inside `dest.parent`."""
+    if dest.is_symlink():
+        raise OSError(f"Refusing to overwrite symlink: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=dest.parent,
+            prefix=f".{dest.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = fh.name
+            fh.write(data)
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _ref_has_cached_200(safe_ref: str) -> bool:
+    """Return True if `safe_ref` already has at least one cached 200 payload on disk."""
+    ref_dir = cache_root() / safe_ref
+    if not ref_dir.is_dir():
+        return False
+    try:
+        for p in ref_dir.rglob("*"):
+            if p.is_file() and not p.name.startswith(".404."):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def fetch_raw_bytes(
+    refs: list[str],
+    repo_path: str,
+    ttl_secs: int = CACHE_TTL_SECS,
+    max_bytes: int = MAX_DOC_BYTES,
+    refresh: bool = False,
+) -> tuple[bytes, str]:
+    """Fetch `repo_path` across `refs` (`<commit>` -> `<version>` -> `main`) with cache."""
+    last_err = "No valid reference"
+    stale_fallback: tuple[bytes, str] | None = None
+    network_failed = False
+
+    for ref in refs:
+        safe_ref = clean_ref(ref) or "main"
+        cfile = cache_file(ref, repo_path)
+        if not refresh and cfile.is_file() and not cfile.is_symlink():
+            try:
+                age = time.time() - cfile.stat().st_mtime
+                cached = cfile.read_bytes()
+                if age <= ttl_secs or network_failed:
+                    return cached, ref
+                if stale_fallback is None:
+                    stale_fallback = (cached, ref)
+            except OSError:
+                pass
+
+        if network_failed:
+            continue
+
+        unpushed_marker = cache_root() / f".unpushed-{safe_ref}"
+        path_404_marker = cache_file(ref, f".404.{repo_path.replace('/', '__')}")
+        if not refresh and ref != "main":
+            skip_ref = False
+            for marker in (unpushed_marker, path_404_marker):
+                if marker.is_file() and not marker.is_symlink():
+                    try:
+                        if time.time() - marker.stat().st_mtime <= CACHE_TTL_SECS:
+                            last_err = f"Cached HTTP 404 for {ref}/{repo_path}"
+                            skip_ref = True
+                            break
+                    except OSError:
+                        pass
+            if skip_ref:
+                continue
+
+        url = build_raw_url(ref, repo_path)
+        try:
+            code, data = _http_get_bytes(url, max_bytes=max_bytes)
+            if code == 200:
+                try:
+                    _atomic_write_bytes(cfile, data)
+                    for marker in (unpushed_marker, path_404_marker):
+                        if marker.is_file():
+                            marker.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return data, ref
+            last_err = f"HTTP {code} for {ref}/{repo_path}"
+            if code == 404:
+                if ref != "main":
+                    try:
+                        target_marker = (
+                            path_404_marker
+                            if _ref_has_cached_200(safe_ref)
+                            else unpushed_marker
+                        )
+                        _atomic_write_bytes(target_marker, b"")
+                    except OSError:
+                        pass
+                continue
+            network_failed = True
+        except _FetchTooLargeError as exc:
+            raise RuntimeError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            last_err = str(exc)
+            network_failed = True
+
+    if stale_fallback is not None:
+        return stale_fallback
+    raise RuntimeError(last_err)
+
+
+def fetch_raw_markdown(
+    refs: list[str], repo_path: str, refresh: bool = False
+) -> tuple[str, str]:
+    raw, ref = fetch_raw_bytes(
+        refs, repo_path, ttl_secs=CACHE_TTL_SECS, max_bytes=MAX_DOC_BYTES, refresh=refresh
+    )
+    return raw.decode("utf-8", errors="replace"), ref
+
+
+def _encode_and_cache_width(
+    ref: str,
+    repo_path: str,
+    mime: str,
+    raw: bytes,
+    max_width: int,
+) -> str | None:
+    uri = encode_image_data_uri(raw, mime, max_width=max_width)
+    if not uri:
+        return None
+    try:
+        uri_cache = cache_file(ref, f"{repo_path}.w{max_width}.datauri")
+        _atomic_write_bytes(uri_cache, uri.encode("ascii"))
+    except (OSError, ValueError):
+        pass
+    return uri
+
+
+def fetch_image_data_uris_for_widths(
+    ref: str,
+    repo_path: str,
+    widths: list[int],
+    refresh: bool = False,
+) -> dict[int, str]:
+    """Fetch `(ref, repo_path)` at most once and return cached/encoded `data:` URIs per width."""
+    mime = image_content_type(repo_path)
+    if not mime or not widths:
+        return {}
+
+    result: dict[int, str] = {}
+    missing_widths: list[int] = []
+    stale_uris: dict[int, str] = {}
+
+    for max_width in widths:
+        try:
+            uri_cache = cache_file(ref, f"{repo_path}.w{max_width}.datauri")
+        except ValueError:
+            return {}
+        if not refresh and uri_cache.is_file() and not uri_cache.is_symlink():
+            try:
+                age = time.time() - uri_cache.stat().st_mtime
+                cached_uri = uri_cache.read_text(encoding="ascii")
+                if age <= IMAGE_CACHE_TTL_SECS:
+                    result[max_width] = cached_uri
+                    continue
+                stale_uris[max_width] = cached_uri
+            except OSError:
+                pass
+        missing_widths.append(max_width)
+
+    if not missing_widths:
+        return result
+
+    refs = [ref] if ref == "main" else [ref, "main"]
+    try:
+        raw, effective_img_ref = fetch_raw_bytes(
+            refs,
+            repo_path,
+            ttl_secs=IMAGE_CACHE_TTL_SECS,
+            max_bytes=MAX_IMAGE_BYTES,
+            refresh=refresh,
+        )
+    except (RuntimeError, ValueError):
+        for w in missing_widths:
+            if w in stale_uris:
+                result[w] = stale_uris[w]
+        return result
+
+    for max_width in missing_widths:
+        uri = _encode_and_cache_width(ref, repo_path, mime, raw, max_width)
+        if uri:
+            result[max_width] = uri
+            if effective_img_ref != ref:
+                try:
+                    alt_cache = cache_file(
+                        effective_img_ref, f"{repo_path}.w{max_width}.datauri"
+                    )
+                    if not alt_cache.is_file():
+                        _atomic_write_bytes(alt_cache, uri.encode("ascii"))
+                except (OSError, ValueError):
+                    pass
+    return result
+
+
+def fetch_image_data_uri(
+    ref: str,
+    repo_path: str,
+    max_width: int = MAX_DISPLAY_IMG_WIDTH,
+    refresh: bool = False,
+) -> str | None:
+    return fetch_image_data_uris_for_widths(
+        ref, repo_path, [max_width], refresh=refresh
+    ).get(max_width)
+
+
+def resolve_images_parallel(
+    targets: list[tuple[str, str, int]],
+    loader: Callable[[str, str, int], str | None] | None = None,
+    refresh: bool = False,
+) -> dict[tuple[str, str, int], str]:
+    if not targets:
+        return {}
+    out: dict[tuple[str, str, int], str] = {}
+
+    if loader is not None:
+        workers = min(IMAGE_FETCH_WORKERS, len(targets))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(loader, r, p, w): (r, p, w) for r, p, w in targets}
+            for fut, key in futures.items():
+                try:
+                    uri = fut.result()
+                    if uri:
+                        out[key] = uri
+                except Exception:  # noqa: BLE001
+                    pass
+        return out
+
+    grouped: dict[tuple[str, str], list[int]] = {}
+    for r, p, w in targets:
+        widths = grouped.setdefault((r, p), [])
+        if w not in widths:
+            widths.append(w)
+
+    workers = min(IMAGE_FETCH_WORKERS, len(grouped))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        batch_futures = {
+            pool.submit(fetch_image_data_uris_for_widths, r, p, ws, refresh): (r, p)
+            for (r, p), ws in grouped.items()
+        }
+        for fut, (r, p) in batch_futures.items():
+            try:
+                per_w = fut.result()
+                for w, uri in per_w.items():
+                    out[(r, p, w)] = uri
+            except Exception:  # noqa: BLE001
+                pass
+    return out
+
+
+def render_document(
+    raw_content: str,
+    repo_path: str,
+    effective_ref: str,
+    md2html_bin: str | None = None,
+    image_loader: Callable[[str, str, int], str | None] | None = None,
+    refresh: bool = False,
+) -> str:
+    if repo_path.lower().endswith(".md"):
+        raw_html = markdown_to_html_body(raw_content, md2html_bin=md2html_bin)
+        collector = _ImageCollector(current_page=repo_path, ref=effective_ref)
+        collector.feed(raw_html)
+        collector.close()
+        image_map = resolve_images_parallel(
+            collector.targets, loader=image_loader, refresh=refresh
+        )
+
+        rewriter = _DocHTMLRewriter(
+            current_page=repo_path, ref=effective_ref, image_map=image_map
+        )
+        rewriter.feed(raw_html)
+        rewriter.close()
+        body = "".join(rewriter.out)
+        title = rewriter.title or posixpath.basename(repo_path)
+    else:
+        title = posixpath.basename(repo_path)
+        docs_home = html.escape(build_cgi_href(effective_ref, DEFAULT_PAGE), quote=True)
+        body = (
+            f'<p><a href="{docs_home}">Docs Home</a></p>'
+            f"<h1>{html.escape(title)}</h1>"
+            f"<pre>{html.escape(raw_content)}</pre>"
+        )
+
+    top_nav = ""
+    if repo_path == "README.md":
+        docs_href = html.escape(build_cgi_href(effective_ref, DEFAULT_PAGE), quote=True)
+        top_nav = f'<p><a href="{docs_href}">Documentation Index</a></p>\n'
+
+    refresh_href = html.escape(
+        f"{build_cgi_href(effective_ref, repo_path)}&refresh=1", quote=True
+    )
+    footer = (
+        f'<hr><p><small>Docs ref: <code>{html.escape(effective_ref)}</code>'
+        f' &middot; <a href="{refresh_href}">Refresh</a></small></p>'
+    )
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        f"<title>{html.escape(title)}</title>\n"
+        "<style>\n"
+        "a.heading { display: none }\n"
+        "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        f"{top_nav}{body}\n{footer}\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+def render_error_page(repo_path: str, refs: list[str], reason: str) -> str:
+    primary_ref = refs[0] if refs else "main"
+    retry_href = html.escape(
+        f"{build_cgi_href(primary_ref, repo_path)}&refresh=1", quote=True
+    )
+    home_href = html.escape(build_cgi_href("main", DEFAULT_PAGE), quote=True)
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n'
+        "<head><meta charset=\"utf-8\"><title>Help Unavailable</title></head>\n"
+        "<body>\n"
+        "<h1>Help Unavailable</h1>\n"
+        "<p>Could not fetch documentation from GitHub "
+        "(<code>raw.githubusercontent.com</code>).</p>\n"
+        f"<p><b>Page:</b> <code>{html.escape(repo_path)}</code><br>\n"
+        f"<b>Reason:</b> {html.escape(reason)}</p>\n"
+        "<p>Check Wi-Fi/Ethernet connectivity (and Stealth/Airplane Mode if outbound "
+        "DNS is restricted), then try again:</p>\n"
+        f'<p><a href="{retry_href}">Retry</a> &middot; '
+        f'<a href="{home_href}">Docs Home (main)</a></p>\n'
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+def main() -> int:
+    qs = urllib.parse.parse_qs(os.environ.get("QUERY_STRING", ""), keep_blank_values=False)
+    requested_ref = qs.get("ref", [""])[0]
+    refresh = qs.get("refresh", ["0"])[0] == "1"
+    refs = candidate_refs(requested_ref, read_cz_release())
+    repo_path = normalize_repo_path(qs.get("p", [DEFAULT_PAGE])[0])
+
+    if not is_doc_path(repo_path):
+        html_doc = render_error_page(
+            repo_path, refs, "Only Markdown and license documentation files are viewable"
+        )
+    else:
+        try:
+            content, effective_ref = fetch_raw_markdown(refs, repo_path, refresh=refresh)
+            html_doc = render_document(
+                content,
+                repo_path,
+                effective_ref,
+                refresh=refresh,
+            )
+        except (RuntimeError, ValueError) as exc:
+            html_doc = render_error_page(repo_path, refs, str(exc))
+
+    sys.stdout.write("Content-Type: text/html; charset=utf-8\r\n\r\n")
+    sys.stdout.write(html_doc)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

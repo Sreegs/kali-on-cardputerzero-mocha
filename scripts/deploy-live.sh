@@ -139,6 +139,7 @@ CZ_KERNEL_ABI="${DEPLOY_KABI}"
 CZREL
 
 cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
+find "$TMP_BUNDLE/rootfs-overlay" \( -name '__pycache__' -o -name '*.pyc' \) -prune -exec rm -rf {} +
 install -m 644 "$REPO_ROOT/shell/LICENSES/CC-BY-SA-4.0.txt" \
     "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt"
 install -m 644 "$REPO_ROOT/shell/crates/flipper-ui/assets/icons/NOTICE.md" \
@@ -438,6 +439,7 @@ install -d -m 755 /etc/czctl/chawan /usr/share/czctl/browser /usr/lib/czctl/chaw
 install -m 644 rootfs-overlay/etc/czctl/chawan/config.toml /etc/czctl/chawan/config.toml
 install -m 644 rootfs-overlay/usr/share/czctl/browser/start.html /usr/share/czctl/browser/start.html
 install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-search /usr/lib/czctl/chawan/cgi-bin/cz-search
+install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-help /usr/lib/czctl/chawan/cgi-bin/cz-help
 install -m 644 rootfs-overlay/etc/czctl/shell-integration.sh /etc/czctl/shell-integration.sh
 install -m 644 rootfs-overlay/etc/profile.d/cz-cli-qol.sh /etc/profile.d/cz-cli-qol.sh
 install -m 644 rootfs-overlay/etc/profile.d/cz-editor.sh /etc/profile.d/cz-editor.sh

@@ -82,7 +82,11 @@ if checker="$(command -v visudo.ws || command -v visudo)"; then
     "$checker" -cqf overlays/etc/sudoers.d/czctl-helpers || err "Invalid CZ sudoers"
     sed 's/@USER@/kali/' deck/packaging/sudoers.d/cz-jack | "$checker" -cqf - || err "Invalid Jack sudoers"
 fi
-python3 -B scripts/tests/test_sudoers.py || err "Unexpected CZ sudo permission"
+if find overlays -name '__pycache__' -o -name '*.pyc' | grep -q .; then
+    err "Host Python bytecode (__pycache__ / *.pyc) found under overlays/"
+fi
+
+python3 -B -m unittest discover -s scripts/tests -p 'test_*.py' || err "Python policy/helper unit tests failed"
 
 if (( fail )); then
     exit 1
