@@ -525,6 +525,53 @@ mod detail {
     }
 
     fn read_disks() -> Disks {
+        if crate::cz::render_demo::on() {
+            let parts = vec![
+                sysinfo::BlockPartition {
+                    name: "mmcblk0p1".into(),
+                    number: 1,
+                    size_gb: 0.5,
+                    mount_point: Some("/boot/firmware".into()),
+                    usage: Disk {
+                        device: "/dev/mmcblk0p1".into(),
+                        mounted: true,
+                        used_gb: 0.1,
+                        total_gb: 0.5,
+                    },
+                },
+                sysinfo::BlockPartition {
+                    name: "mmcblk0p2".into(),
+                    number: 2,
+                    size_gb: 9.9,
+                    mount_point: None,
+                    usage: Disk {
+                        device: "/dev/mmcblk0p2".into(),
+                        mounted: false,
+                        used_gb: 0.0,
+                        total_gb: 9.9,
+                    },
+                },
+                sysinfo::BlockPartition {
+                    name: "mmcblk0p3".into(),
+                    number: 3,
+                    size_gb: 20.9,
+                    mount_point: Some("/".into()),
+                    usage: Disk {
+                        device: "/dev/mmcblk0p3".into(),
+                        mounted: true,
+                        used_gb: 5.2,
+                        total_gb: 20.4,
+                    },
+                },
+            ];
+            let (sd_card_summary, sd_partitions) =
+                format_sd_partitions(Some(31.3), None, parts, true);
+            return Disks {
+                sd_card_summary,
+                sd_partitions,
+                ..Default::default()
+            };
+        }
         let usage = |disk: Option<String>| {
             disk.and_then(|d| sysinfo::largest_partition(&d))
                 .map(|part| sysinfo::disk(&part))
@@ -662,6 +709,32 @@ mod detail {
         }
 
         fn open() -> Self {
+            if crate::cz::render_demo::on() {
+                let sample = ota::parse_list(
+                    "profile @Kali Kali 2026121001 booted v0.9.0 (c3f7729)\n\
+                     booted @Kali\n\
+                     kept 2026120101 v0.8.4 (893f535)\n\
+                     build 2026121501 release 27906412 Kali v0.10.0 (a7f033f)\n\
+                     note 2026121501 Categorized Settings hub, Help viewer & About\n\
+                     note 2026121501 Password device lock, SSH keys-only & sudo hardening\n\
+                     note 2026121501 Dual-Boot microSD partition telemetry\n",
+                );
+                return Self {
+                    channel: std::cell::Cell::new(Channel::Release),
+                    at: std::cell::Cell::new(0),
+                    listing: std::cell::RefCell::new(Some(sample)),
+                    loading: std::cell::RefCell::new(None),
+                    step: std::cell::RefCell::new(None),
+                    last: std::cell::RefCell::new(Progress::default()),
+                    heading: std::cell::RefCell::new((String::new(), String::new())),
+                    ended: std::cell::Cell::new(None),
+                    grace_over: std::cell::Cell::new(false),
+                    running: std::cell::RefCell::new(None),
+                    force: std::cell::Cell::new(false),
+                    taps: std::cell::Cell::new((0, None)),
+                    dirty: std::cell::Cell::new(true),
+                };
+            }
             let listing = Self::spawn_list(false);
             let started = listing.is_some();
             let nightly = std::fs::read_to_string("/etc/cz-release")
@@ -2223,6 +2296,11 @@ mod detail {
 
     impl AboutInfo {
         pub fn load() -> Self {
+            if crate::cz::render_demo::on() {
+                return Self::from_cz_release(&format!(
+                    "CZ_VERSION=\"v0.10.0\"\nCZ_COMMIT=\"{COMMIT}\"\nCZ_CHANNEL=\"release\"\nCZ_BUILD_DATE=\"2026-12-15T00:00:00Z\"\n"
+                ));
+            }
             let text = std::fs::read_to_string("/etc/cz-release").unwrap_or_default();
             Self::from_cz_release(&text)
         }
@@ -4283,6 +4361,14 @@ fn png(
         let mut snap = flipper_ui::desktop::probe_live();
         snap.active = true;
         snap.cpu_pct = 28;
+        if made_up {
+            snap.workspace = 1;
+            snap.cpu_temp_c = Some(41);
+            snap.ram_used_mb = 191;
+            snap.ram_total_mb = 414;
+            snap.ram_pct = 46;
+            snap.primary_ip = "192.168.42.13".into();
+        }
         if name == "desktop-input-wins" || name == "desktop-input-pad" {
             snap.window_count = 2;
             snap.occupied_mask = 0b00011;

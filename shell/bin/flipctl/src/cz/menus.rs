@@ -145,17 +145,25 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
     menu.rows
         .iter()
         .filter(|r| match r.act {
-            Act::Detail(Detail::Update) => flipper_ui::ota::available(),
-            Act::Apps | Act::Manager | Act::HostApp(_) => can_host_apps(),
+            Act::Detail(Detail::Update) => {
+                flipper_ui::ota::available() || super::render_demo::on()
+            }
+            Act::Apps | Act::Manager | Act::HostApp(_) => {
+                can_host_apps() || super::render_demo::on()
+            }
             Act::FbApp { check_bin: Some(p), .. } if Path::new("/usr/share/APPLaunch").exists() => {
-                Path::new(p).exists()
+                Path::new(p).exists() || super::render_demo::on()
             }
             Act::SearchEngine if Path::new("/usr/share/APPLaunch").exists() => {
-                Path::new("/usr/bin/cha").exists()
+                Path::new("/usr/bin/cha").exists() || super::render_demo::on()
             }
             // In a menu that uses the set, the offer goes once the set is in.
             Act::Package(i) if std::ptr::eq(menu, &BROWSER) => {
-                Path::new("/usr/share/APPLaunch").exists() && !super::packages::installed(i)
+                if super::render_demo::on() {
+                    false
+                } else {
+                    Path::new("/usr/share/APPLaunch").exists() && !super::packages::installed(i)
+                }
             }
             // A submenu made only of programs this machine lacks would open empty.
             Act::Sub(sub)
@@ -958,7 +966,12 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             Act::KvmPinNew => "New",
             Act::Editor(i) if super::text_editor::installed(i) => "Select",
             Act::Editor(_) => "Install",
-            Act::Package(i) if super::packages::installed(i) => "",
+            Act::Package(i)
+                if super::render_demo::package_installed(i)
+                    .unwrap_or_else(|| super::packages::installed(i)) =>
+            {
+                ""
+            }
             Act::Package(_) => "Install",
             Act::DesktopLaunch(_) => "Launch",
             Act::LockScreen => "Lock",

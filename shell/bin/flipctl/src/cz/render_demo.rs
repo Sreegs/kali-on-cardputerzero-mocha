@@ -60,14 +60,27 @@ pub fn net() -> Net {
     }
 }
 
+pub fn package_installed(i: usize) -> Option<bool> {
+    on().then_some(matches!(i, 0 | 1 | 2 | 4))
+}
+
 /// Rows whose live text would show a secret, the Web KVM PIN, or disagree with the
 /// made-up status bar.
 pub fn row_status(stat: &Stat) -> Option<String> {
     match stat {
-        Stat::KvmMenu if on() => Some(super::menus::kvm_summary("USB")),
+        Stat::Stealth if on() => Some("ON".into()),
+        Stat::Bluetooth if on() => Some("OFF".into()),
+        Stat::KvmMenu if on() => Some("USB / HTTPS".into()),
         Stat::WebKvm if on() => Some("< USB >".into()),
         Stat::KvmPin if on() => Some("482910".into()),
         Stat::Ethernet if on() => Some("Connected (USB)".into()),
+        Stat::TextEditor if on() => Some("vim".into()),
+        Stat::KbdLayout if on() => Some("< US >".into()),
+        Stat::Package(i) if on() => Some(if matches!(i, 0 | 1 | 2 | 4) {
+            "Installed".into()
+        } else {
+            format!("Get, {} MB", super::packages::PACKAGES[*i].mb)
+        }),
         Stat::Security(item) if on() => Some(
             match item {
                 super::security::Item::Password => "Changed",
