@@ -207,7 +207,7 @@ cat > "$TMP_BUNDLE/_deploy_remote.sh" <<REMOTE
 set -euo pipefail
 umask 022
 rm -rf /tmp/cz-live-sync
-cd /var/tmp/cz-live-sync
+cd "\$(dirname "\$0")"
 visudo -cqf etc/sudoers.d/czctl-helpers
 
 # 1. Remove excluded standalone demo packages & undo legacy APPLaunch/ZClaw/splash diversions
@@ -760,6 +760,11 @@ chmod -R go-w "$TMP_BUNDLE"
 chmod 0440 "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
 
 echo "[*] Streaming Kali Cyberdeck bundle & deploying over SSH to $TARGET ..."
-tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -czf - . | ssh "$TARGET" \
-    'set -e; sudo rm -rf /tmp/cz-live-sync /var/tmp/cz-live-sync && mkdir -p /var/tmp/cz-live-sync && tar --no-same-owner -xzf - -C /var/tmp/cz-live-sync && sudo /var/tmp/cz-live-sync/_deploy_remote.sh && sudo rm -rf /var/tmp/cz-live-sync'
+# Upload first, as the login user, into a folder only that user can open. Then run
+# the deploy on a terminal of its own: when sudo on the device asks for the
+# password (Settings -> Security -> sudo), it asks there.
+REMOTE_DIR="$(tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -czf - . | ssh "$TARGET" \
+    'set -e; d=$(mktemp -d /var/tmp/cz-live-sync.XXXXXX); tar --no-same-owner -xzf - -C "$d"; echo "$d"')"
+[[ "$REMOTE_DIR" == /var/tmp/cz-live-sync.* ]] || { echo "[!] Upload failed" >&2; exit 1; }
+ssh -t "$TARGET" "sudo $REMOTE_DIR/_deploy_remote.sh; rc=\$?; sudo rm -rf $REMOTE_DIR; exit \$rc"
 echo "[+] Live deployment complete!"
