@@ -194,7 +194,10 @@ case "$cmd" in
     status)
         mode="$(read_mode)"
         fw="inactive"
-        if command -v iptables >/dev/null 2>&1 && sudo -n iptables -C INPUT -j "$CHAIN" 2>/dev/null; then
+        # Reading the rules needs root. Without it, say so rather than "inactive".
+        if (( EUID != 0 )) && ! sudo -n true 2>/dev/null; then
+            fw="unknown (run: sudo cz-stealth status)"
+        elif command -v iptables >/dev/null 2>&1 && sudo -n iptables -C INPUT -j "$CHAIN" 2>/dev/null; then
             fw="active (DROP unsolicited on Wi-Fi, Ethernet and modem)"
         fi
         icmp="$(cat /proc/sys/net/ipv4/icmp_echo_ignore_all 2>/dev/null || echo 0)"
