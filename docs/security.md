@@ -12,7 +12,7 @@ This page has two parts:
 Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet networks, you can lock down incoming access in seconds:
 
 - **Turn on Stealth Mode**:
-  - **On the screen**: open `Menu -> Network -> Stealth mode` (or `Settings -> Stealth mode`) and switch it to **`ON`**. The home screen will show **`[STEALTH]`** at the top.
+  - **On the screen**: open `Menu -> Network -> Stealth mode` (or `Settings -> Security -> Network & USB -> Stealth mode`) and switch it to **`ON`**. The home screen will show **`[STEALTH]`** at the top.
   - **In a terminal**: run `sudo cz-stealth on` (use `sudo cz-stealth off` to turn it off, or `cz-stealth status` to check).
 - **What Stealth Mode does**:
   - **Blocks incoming connections on Wi-Fi, Ethernet, and modem links** (`wlan*`, `lan0`, USB adapters, `ppp*`, and `wwan*`): other people on the network cannot scan your open ports, connect to SSH, or ping your device.
@@ -22,7 +22,7 @@ Because a cyberdeck is often plugged into unknown or hostile Wi-Fi and Ethernet 
   - **Turns off LAN Web KVM**: if Web KVM was set to `LAN`, Stealth Mode shuts it off automatically until Stealth Mode is turned back off (`USB` Web KVM over the cable still works).
 - **Using Web KVM (`:8899`) safely**:
   - Web KVM is **off by default** so nothing listens on port `8899` until you ask for it.
-  - Open **Web KVM** from **Network** or **Settings**. On **Mode**, press Left/Right to pick **`USB`** (reachable only over `10.55.0.1` USB-C and `127.0.0.1`) or **`LAN`** (reachable on Wi-Fi/Ethernet when Stealth Mode is off).
+  - Open **Web KVM** from **Network** (or **Settings → Security → Network & USB**). On **Mode**, press Left/Right to pick **`USB`** (reachable only over `10.55.0.1` USB-C and `127.0.0.1`) or **`LAN`** (reachable on Wi-Fi/Ethernet when Stealth Mode is off).
   - Enter the **PIN** shown below **Mode** in [Web KVM](web-kvm.md). Plain HTTP leaves the PIN and session unencrypted. Use [HTTPS](web-kvm.md#https-and-sudo) on shared networks and for remote sudo prompts.
   - Set **Mode** to **OFF** when you are done, and port `8899` closes right away. `Log out` in the top bar ends the login in one browser only.
 - **Choosing the PIN** in **Web KVM**:

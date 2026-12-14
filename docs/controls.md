@@ -26,9 +26,9 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - **Terminals & TUIs**: `Terminal (Zsh)` (`cz-term` ProFont `53x14`, `45x11`, `53x15`, and `80x24` from [`u8g2`](https://github.com/olikraus/u8g2) BDF glyphs), [`ov`](https://github.com/noborus/ov) (`cz-ov`), [`tealdeer`](https://github.com/tealdeer-rs/tealdeer) (`tldr` examples, from `Extra Packages`), `Kali QuickMenu` (`cz-kali-menu`), `BadUSB & ISOs` (`cz-badusb --menu`), and `Kali Packages` (`cz-kali-pkgs`).
 - **Kali Desktop (`Menu -> Kali Desktop`)**:
   - Control your HDMI or VNC desktop right from the 1.9" screen: enter **`Input (Kbd + Mouse)`** to type and move the desktop mouse with the Cardputer keyboard, check **`Desktop info`**, switch workspaces/layouts/resolution, switch **`Audio Output`** between the speaker and HDMI, launch apps, or enable **`Remote VNC (:5900)`** (`USB` or `LAN`).
-- **Unified `Apps` (`Menu -> Apps`) & `App Manager` (`Settings -> App Manager`)**:
+- **Unified `Apps` (`Menu -> Apps`) & `App Manager` (`Settings -> Apps & Updates -> App Manager`)**:
   - **`Menu -> Apps`**: sorts built-in Kali Wayland apps, official and Store-installed [CardputerZero](https://github.com/CardputerZero) M5 apps (`Camera`, `Recorder`, `Files`, `Calculator`, `Compass`, `ZClaw`, `IR Remote`, `IR Chat`, `LoRa`, `GPS`, `NFC`, `SubG Chat`), and Flipper apps into shared category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`).
-  - **`Settings -> App Manager`**: single place to check app sizes, uninstall apps you added, open **`[6] M5 Store`**, or browse **`[7] Flipper`** apps.
+  - **`Settings -> Apps & Updates -> App Manager`**: single place to check app sizes, uninstall apps you added, open **`[6] M5 Store`**, or browse **`[7] Flipper`** apps.
 - **Network (`Menu -> Network`)**:
   - `Stealth mode` and `Web KVM` (see [Stealth Mode and Web KVM](security.md#stealth-mode-and-web-kvm)), `Airplane mode`, `Wi-Fi`, `Bluetooth`, `Ethernet / OTG` (the built-in `lan0` port, USB adapters, and the USB-C `usb0` link), `Net Sharing` and `Sharing info` (see [Hotspot and Network Sharing](sharing.md)), `Routing info`, and `USB OTG Gadget`.
 - **Cardputer HW (`Menu -> Cardputer HW`)**:
@@ -36,9 +36,15 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
 - **Web Browser (`Menu -> Web Browser`)**:
   - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser), the text web browser, at the `Start Page` or the `Bookmarks`. `Search Engine` cycles `DuckDuckGo`, `Bing`, `Brave`, and `Marginalia`. You can also open `Browser Help` and `Browser Settings`. If Chawan is not installed, the menu shows `Install Browser`.
 - Settings (`Menu -> Settings`):
-  - Open `Security` (the first row: `Device Lock`, `Login & Access`, `Network & USB`, and `Hardening`; see [Lock the Device](security.md#lock-the-device)). You can also cycle `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`), `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps), and `Ext. Kbd Layout` (the layout of a USB keyboard), or open `Text Editor`, `Extra Packages`, `Update Kali CZ`, `App Manager`, system/battery/disk pages, `Web KVM`, `Lock Screen`, `Reboot`, and `Shutdown`.
-  - `Text Editor` selects the editor that terminal programs open, such as `Browser Settings` and `sudoedit`. The list shows `vim` (the default), `nano`, `Neovim`, `micro`, and `Helix`, and marks the one in use. Select an installed editor to use it. Select one that is not installed to see its size and install it. The install runs in a terminal and needs a network connection. The choice is in `~/.selected_editor`, the same file that Debian's `select-editor` writes. New shells also set `EDITOR` and `VISUAL` from it, unless you set them yourself.
-  - `Extra Packages` lists software that the system does not need: `Web Browser` (Chawan), `Man Pages` (`man`), `tldr Pages`, `Git`, `Build Tools` (`gcc` and `make`), `Search Tools` (`rg`, `fdfind`, and `batcat`), and `Python Dev` (`pip` and `venv`). Each row shows `Installed` or about how much disk it takes. Select a row that is not installed to install it. The install runs in a terminal and needs a network connection. The list also opens `Text Editors` and `Kali Packages`. To remove a package, use `sudo apt remove`.
+  - Six categories fit on one screen without scrolling:
+    - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
+    - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard) and `Text Editor`.
+    - **`Apps & Updates`**: `App Manager`, `Extra Packages`, and `Update Kali CZ`.
+    - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
+    - **`System Info`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info` (microSD capacity plus `Kali Root`, `Boot`, and Dual-Boot `Stock OS` partitions), `Help` (renders the build's raw GitHub Markdown documentation in Chawan via `cgi-bin:cz-help`), and `About` (build version, commit, licenses, upstream credits, and a `[7] QR` link to the repository).
+    - **`Power`**: `Lock Screen`, `Reboot`, and `Shutdown`.
+  - `Text Editor` (`Settings -> Input & Editor -> Text Editor`) selects the editor that terminal programs open, such as `Browser Settings` and `sudoedit`. The list shows `vim` (the default), `nano`, `Neovim`, `micro`, and `Helix`, and marks the one in use. Select an installed editor to use it. Select one that is not installed to see its size and install it. The install runs in a terminal and needs a network connection. The choice is in `~/.selected_editor`, the same file that Debian's `select-editor` writes. New shells also set `EDITOR` and `VISUAL` from it, unless you set them yourself.
+  - `Extra Packages` (`Settings -> Apps & Updates -> Extra Packages`) lists software that the system does not need: `Web Browser` (Chawan), `Man Pages` (`man`), `tldr Pages`, `Git`, `Build Tools` (`gcc` and `make`), `Search Tools` (`rg`, `fdfind`, and `batcat`), and `Python Dev` (`pip` and `venv`). Each row shows `Installed` or about how much disk it takes. Select a row that is not installed to install it. The install runs in a terminal and needs a network connection. The list also opens `Text Editors` and `Kali Packages`. To remove a package, use `sudo apt remove`.
 - Try M5 Apps with the Stock M5 Launcher (`Menu -> M5 Launcher`):
   - Opens the unmodified M5 `APPLaunch` carousel (`STORE`, `ZClaw`, built-in M5 apps, and community `.deb` apps) only when you ask for it, so it uses zero CPU or battery while you are in Kali.
   - Pick the **`Kali Cyberdeck`** card inside M5 Launcher (or hold **`Esc`** for `2.8s`) to close it and jump right back to Kali:
@@ -52,7 +58,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
 
 All installed apps appear together in **`Menu -> Apps`**, sorted into category folders (`Media`, `Network`, `System`, `Tools`, `USB`, `Wireless`, `Games`). Both this list and **App Manager → Installed** show a badge on the right for bundles named `*.fap.AppImage` (`f1`), M5 apps (`m5`), and scripts with a runtime (`py`, `sh`).
 
-To install new apps or remove ones you no longer want, open **`Menu -> Settings -> App Manager`**:
+To install new apps or remove ones you no longer want, open **`Menu -> Settings -> Apps & Updates -> App Manager`**:
 
 - **Install M5 CardputerZero apps (`[6] M5 Store`)**:
   1. Press physical key **`6`** (**`M5 Store`**) to open the CardputerZero AppStore right on the screen.

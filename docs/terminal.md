@@ -33,7 +33,7 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
 
 `tldr` (`tealdeer`) shows short examples of how to use a command. It uses a compact layout so examples fit on the `320x170` screen:
 
-- Install it: Go to `Menu -> Settings -> Extra Packages -> tldr Pages`. The install downloads the English pages from GitHub, so the device must be able to reach `github.com`. After that, `tldr` works without internet access.
+- Install it: Go to `Menu -> Settings -> Apps & Updates -> Extra Packages -> tldr Pages`. The install downloads the English pages from GitHub, so the device must be able to reach `github.com`. After that, `tldr` works without internet access.
 - Look up examples for a tool: Run `tldr nmap`, `tldr ip`, or `tldr tcpdump`.
 - Open a long page in `ov`: Press `Fn + E` in `cz-term`, or run `tldr --pager nmap`.
 - Get new pages: If the device is online, run `tldr --update`.
@@ -55,7 +55,7 @@ In live typing mode, keys `4` through `8` always type digits `4` through `8`. `F
   <img src="media/screen-web-browser.png" width="380" alt="Chawan showing xkcd.com in cz-term" />
 </p>
 
-- Install it: Go to `Menu -> Web Browser -> Install Browser`, or `Menu -> Settings -> Extra Packages -> Web Browser`. It needs a network connection, and the menu shows how much disk it takes.
+- Install it: Go to `Menu -> Web Browser -> Install Browser`, or `Menu -> Settings -> Apps & Updates -> Extra Packages -> Web Browser`. It needs a network connection, and the menu shows how much disk it takes.
 - Open it from the handheld shell: Go to `Menu -> Web Browser`, then select `Start Page`, `Bookmarks`, `Browser Help`, or `Browser Settings`.
 - Open it from a shell: Run `cz-browser` for the start page, or `cz-browser URL` for a page.
 - The start page has a search box and your bookmarks. To add the open page to your bookmarks, press `Opt + A`. To see them all, press `Opt + B`. The bookmarks are in `~/.local/share/chawan/bookmark.md`.

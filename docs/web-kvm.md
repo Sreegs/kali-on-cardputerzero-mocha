@@ -27,7 +27,7 @@ The Web KVM is off by default. A PIN protects it. [Stealth Mode and Web KVM](sec
 
 ## Turn On the Web KVM
 
-1. Open **Web KVM** from **Network** or **Settings**. Both open the same menu.
+1. Open **Web KVM** from **Network** (or **Settings → Security → Network & USB**). Both open the same menu.
 2. On **Mode**, press Left or Right to choose `USB` or `LAN`.
    - `USB` is open only over the USB-C cable. [USB-C OTG Gadget](usb-and-wireless.md) tells how to connect the cable.
    - `LAN` is open on Wi-Fi and Ethernet. Stealth Mode turns it off.
