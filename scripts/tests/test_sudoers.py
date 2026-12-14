@@ -54,10 +54,21 @@ RESTRICTED = [
 ]
 
 
+def parse_cvtsudoers_json(raw):
+    # sudo 1.9.15 (Ubuntu 24.04) omits braces around "runcwd" in JSON Options (upstream #369).
+    fixed = re.sub(
+        r'^(\s*)("runcwd":\s*"(?:[^"\\]|\\.)*")(,?)$',
+        r"\1{ \2 }\3",
+        raw,
+        flags=re.MULTILINE,
+    )
+    return json.loads(fixed)
+
+
 def commands(policy):
     result = subprocess.run([CONVERTER, "-e", "-f", "json", "-"], input=policy,
                             text=True, check=True, stdout=subprocess.PIPE)
-    user, = json.loads(result.stdout)["User_Specs"]
+    user, = parse_cvtsudoers_json(result.stdout)["User_Specs"]
     spec, = user["Cmnd_Specs"]
     if spec["runasusers"] != [{"username": "root"}] or spec["Options"] != [
         {"runcwd": "/"}, {"authenticate": False}, {"setenv": False}
@@ -140,6 +151,31 @@ class Updates(unittest.TestCase):
         self.assertEqual(progress("--from-ui", "--allow-unsigned").returncode, 2)
         self.assertEqual(progress("--from-ui", "--force").stdout, "0 0\n")
         self.assertEqual(progress("--allow-unsigned").stdout, "1 1\n")
+
+    def test_parse_cvtsudoers_json_repairs_sudo_1_9_15_runcwd(self):
+        malformed = (
+            '{\n'
+            '    "User_Specs": [\n'
+            '        {\n'
+            '            "Cmnd_Specs": [\n'
+            '                {\n'
+            '                    "Options": [\n'
+            '                        "runcwd": "/",\n'
+            '                        { "authenticate": false },\n'
+            '                        { "setenv": false }\n'
+            '                    ]\n'
+            '                }\n'
+            '            ]\n'
+            '        }\n'
+            '    ]\n'
+            '}\n'
+        )
+        parsed = parse_cvtsudoers_json(malformed)
+        options = parsed["User_Specs"][0]["Cmnd_Specs"][0]["Options"]
+        self.assertEqual(
+            options,
+            [{"runcwd": "/"}, {"authenticate": False}, {"setenv": False}],
+        )
 
 
 if __name__ == "__main__":

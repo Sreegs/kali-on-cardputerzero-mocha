@@ -71,7 +71,7 @@ jobs:
             parted fdisk dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils
             dpkg dpkg-dev curl git gnupg kmod ca-certificates device-tree-compiler python3
             mmdebstrap debootstrap zerofree build-essential pkg-config shellcheck
-            ninja-build python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev
+            ninja-build python3-venv python3-pil libglib2.0-dev libpixman-1-dev zlib1g-dev
             libudev-dev libdrm-dev libgbm-dev libwayland-dev libxkbcommon-dev
             libfontconfig1-dev
           )
