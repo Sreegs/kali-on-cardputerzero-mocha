@@ -16,6 +16,15 @@ const BPF_PRESETS: &[(&str, &str)] = &[
     ("EAPOL", "ether proto 0x888e"),
 ];
 
+/// The capture helper: it captures for members of the `wireshark` group, which the
+/// shell and the apps it starts are, so no root is needed here.
+const DUMPCAP: &str = "/usr/bin/dumpcap";
+
+/// Stop a capture of ours: no root, since it runs as this user.
+fn stop(pid: u32) {
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+}
+
 pub struct PktCapture {
     ifaces: Vec<String>,
     if_idx: usize,
@@ -62,8 +71,7 @@ impl PktCapture {
     fn stop_stream(&mut self) {
         if let Ok(mut g) = self.child_pid.lock() {
             if let Some(pid) = g.take() {
-                let _ =
-                    Command::new("sudo").args(["-n", "kill", "-TERM", &pid.to_string()]).status();
+                stop(pid);
             }
         }
     }
@@ -82,21 +90,37 @@ impl PktCapture {
         let lines = Arc::clone(&self.lines);
         let child_slot = Arc::clone(&self.child_pid);
         std::thread::spawn(move || {
-            let mut cmd = Command::new("sudo");
-            cmd.args(["-n", "tcpdump", "-l", "-n", "-q", "-t", "-i", &iface]);
-            for tok in bpf.split_whitespace() {
-                cmd.arg(tok);
+            // dumpcap captures; tcpdump only prints what it is handed, which needs no
+            // root, in the lines this view has always shown.
+            let mut capture = Command::new(DUMPCAP);
+            capture.args(["-q", "-P", "-i", &iface, "-w", "-"]);
+            if !bpf.is_empty() {
+                capture.args(["-f", bpf]);
             }
-            cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-            let Ok(mut ch) = cmd.spawn() else {
+            capture.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            let started = capture.spawn().and_then(|mut cap| {
+                let pcap = cap.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+                let print = Command::new("tcpdump")
+                    .args(["-l", "-n", "-q", "-t", "-r", "-"])
+                    .stdin(Stdio::from(pcap))
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn();
+                if print.is_err() {
+                    let _ = cap.kill();
+                    let _ = cap.wait();
+                }
+                print.map(|print| (cap, print))
+            });
+            let Ok((mut cap, mut ch)) = started else {
                 if let Ok(mut l) = lines.lock() {
-                    l.push("tcpdump unavailable or sudo denied".into());
+                    l.push("dumpcap unavailable: join the wireshark group".into());
                 }
                 redraw();
                 return;
             };
             if let Ok(mut slot) = child_slot.lock() {
-                *slot = Some(ch.id());
+                *slot = Some(cap.id());
             }
             if let Some(out) = ch.stdout.take() {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
@@ -113,6 +137,8 @@ impl PktCapture {
                     }
                 }
             }
+            let _ = cap.kill();
+            let _ = cap.wait();
             let _ = ch.kill();
             let _ = ch.wait();
             if let Ok(mut slot) = child_slot.lock() {
@@ -124,7 +150,7 @@ impl PktCapture {
 
     fn toggle_pcap(&mut self) {
         if let Some(pid) = self.pcap_pid.take() {
-            let _ = Command::new("sudo").args(["-n", "kill", "-TERM", &pid.to_string()]).status();
+            stop(pid);
             if let Ok(mut l) = self.lines.lock() {
                 l.push(format!("Saved {}", self.pcap_name));
             }
@@ -139,8 +165,9 @@ impl PktCapture {
             .map(|d| d.as_secs() % 100_000)
             .unwrap_or(0);
         let path = cap_dir.join(format!("cap_{iface}_{ts}.pcap")).to_string_lossy().into_owned();
-        if let Ok(ch) = Command::new("sudo")
-            .args(["-n", "tcpdump", "-U", "-i", &iface, "-w", &path])
+        if let Ok(ch) = Command::new(DUMPCAP)
+            .args(["-q", "-P", "-i", &iface, "-w", &path])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -215,7 +242,7 @@ impl App for PktCapture {
     fn close(&mut self) {
         self.stop_stream();
         if let Some(pid) = self.pcap_pid.take() {
-            let _ = Command::new("sudo").args(["-n", "kill", "-TERM", &pid.to_string()]).status();
+            stop(pid);
         }
     }
 }
