@@ -182,15 +182,89 @@ pub fn disk_at(point: &str) -> Disk {
     d
 }
 
-/// The device backing a mount point, from /proc/mounts.
+fn unescape_mount_path(raw: &str) -> String {
+    raw.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+/// Resolve the kernel block device (`/dev/mmcblk0p3`, ...) backing `point` via
+/// `stat(2)` `st_dev` and `/sys/dev/block/<maj>:<min>`, which works even when
+/// `/proc/mounts` reports `/dev/root` on `PARTUUID=` boots.
+fn block_device_by_stat(point: &str) -> Option<String> {
+    let c = std::ffi::CString::new(point).ok()?;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::stat(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let maj = libc::major(st.st_dev);
+    let min = libc::minor(st.st_dev);
+    if maj == 0 {
+        return None;
+    }
+    let target = fs::read_link(format!("/sys/dev/block/{maj}:{min}")).ok()?;
+    let name = target.file_name()?.to_str()?;
+    Some(format!("/dev/{name}"))
+}
+
+/// The device backing a mount point, via `st_dev` (`/sys/dev/block`) or `/proc/mounts`.
 pub fn device_at(point: &str) -> Option<String> {
+    if let Some(dev) = block_device_by_stat(point) {
+        return Some(dev);
+    }
     let mounts = fs::read_to_string("/proc/mounts").ok()?;
     mounts.lines().find_map(|l| {
         let mut f = l.split_whitespace();
         let dev = f.next()?;
         let at = f.next()?;
-        (at.replace("\\040", " ") == point).then(|| dev.to_string())
+        (unescape_mount_path(at) == point).then(|| {
+            fs::canonicalize(dev)
+                .ok()
+                .and_then(|p| p.into_os_string().into_string().ok())
+                .unwrap_or_else(|| dev.to_string())
+        })
     })
+}
+
+fn mount_point_in(
+    mounts: &str,
+    device: &str,
+    mut resolve_root: impl FnMut(&str) -> Option<String>,
+    mut canonicalize: impl FnMut(&str) -> Option<std::path::PathBuf>,
+) -> Option<String> {
+    let canon = canonicalize(device);
+    let mut best: Option<String> = None;
+    for l in mounts.lines() {
+        let mut f = l.split_whitespace();
+        let Some(dev) = f.next() else { continue };
+        let Some(raw_at) = f.next() else { continue };
+        let at = unescape_mount_path(raw_at);
+        let matched = if dev == device {
+            true
+        } else if dev == "/dev/root" {
+            resolve_root(&at).as_deref() == Some(device)
+        } else {
+            dev.starts_with("/dev/") && canon.is_some() && canonicalize(dev) == canon
+        };
+        if matched && best.as_ref().is_none_or(|b| at.len() < b.len()) {
+            best = Some(at);
+        }
+    }
+    best
+}
+
+/// The primary mount point where `device` (e.g. `/dev/mmcblk0p3`) is mounted,
+/// resolving `/dev/root` and `/dev/disk/by-*` symlinks and preferring the shortest
+/// path so `/` beats bind mounts.
+pub fn mount_point(device: &str) -> Option<String> {
+    let mounts = fs::read_to_string("/proc/mounts").ok()?;
+    mount_point_in(
+        &mounts,
+        device,
+        block_device_by_stat,
+        |p| fs::canonicalize(p).ok(),
+    )
 }
 
 /// The largest partition of `disk`, which is the data partition on a card whose
@@ -221,37 +295,80 @@ pub fn largest_partition(disk: &str) -> Option<String> {
 }
 
 pub fn disk(device: &str) -> Disk {
-    let mut d = Disk { device: device.to_string(), ..Default::default() };
-    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
-        return d;
+    let mut d = match mount_point(device) {
+        Some(point) => disk_at(&point),
+        None => Disk::default(),
     };
-    let Some(point) = mounts.lines().find_map(|l| {
-        let mut f = l.split_whitespace();
-        (f.next()? == device).then(|| f.next().map(|s| s.to_string()))?
-    }) else {
-        return d;
-    };
-
-    // Mount points in /proc/mounts escape spaces as \040.
-    let point = point.replace("\\040", " ");
-    let Ok(c) = std::ffi::CString::new(point) else {
-        return d;
-    };
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return d;
-    }
-    let frsize = st.f_frsize as f64;
-    let total = st.f_blocks as f64 * frsize;
-    let used = (st.f_blocks - st.f_bfree) as f64 * frsize;
-    // Decimal, as a desktop's own tools and the drive's label both use: 1 GB is
-    // 10^9 bytes.
-    const GB: f64 = 1e9;
-    d.mounted = true;
-    // One decimal, as the prototype's toFixed(1) gives.
-    d.total_gb = ((total / GB) * 10.0).round() as f32 / 10.0;
-    d.used_gb = ((used / GB) * 10.0).round() as f32 / 10.0;
+    d.device = device.to_string();
     d
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlockPartition {
+    pub name: String,
+    pub number: u32,
+    pub size_gb: f32,
+    pub mount_point: Option<String>,
+    pub usage: Disk,
+}
+
+fn sectors_to_gb(sectors: u64) -> f32 {
+    const GB: f64 = 1e9;
+    (((sectors as f64 * 512.0) / GB) * 10.0).round() as f32 / 10.0
+}
+
+/// Total capacity of `disk` (e.g. `/dev/mmcblk0`) in decimal GB (`10^9` bytes).
+pub fn block_size_gb(disk: &str) -> Option<f32> {
+    let base = disk.rsplit('/').next()?;
+    let sectors = read_u64(format!("/sys/class/block/{base}/size"))?;
+    (sectors > 0).then(|| sectors_to_gb(sectors))
+}
+
+/// Card model string from `/sys/class/block/<base>/device/name`, omitting generic `"SD"`.
+pub fn block_model(disk: &str) -> Option<String> {
+    let base = disk.rsplit('/').next()?;
+    let name = read_str(format!("/sys/class/block/{base}/device/name"))?;
+    (!name.is_empty() && !name.eq_ignore_ascii_case("SD")).then_some(name)
+}
+
+/// All partitions of `disk` (e.g. `/dev/mmcblk0`), sorted by partition number.
+pub fn disk_partitions(disk: &str) -> Vec<BlockPartition> {
+    let Some(base) = disk.rsplit('/').next() else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(format!("/sys/class/block/{base}")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(base) {
+            continue;
+        }
+        let path = entry.path();
+        let Some(num) = read_u64(path.join("partition")).filter(|&n| n > 0) else {
+            continue;
+        };
+        let sectors = read_u64(path.join("size")).unwrap_or(0);
+        let size_gb = sectors_to_gb(sectors);
+        let dev = format!("/dev/{name}");
+        let mp = mount_point(&dev);
+        let usage = match &mp {
+            Some(point) => {
+                let mut u = disk_at(point);
+                u.device = dev;
+                u
+            }
+            None => Disk { device: dev, total_gb: size_gb, ..Default::default() },
+        };
+        out.push(BlockPartition {
+            name,
+            number: num as u32,
+            size_gb,
+            mount_point: mp,
+            usage,
+        });
+    }
+    out.sort_by_key(|p| p.number);
+    out
 }
 
 // ── Battery ────────────────────────────────────────────────────────────────
@@ -1984,5 +2101,42 @@ mod system_tests {
         assert_eq!(ufs_life(10), "90-100%");
         assert_eq!(ufs_life(11), "past rated life");
         assert_eq!(ufs_eol(1), "normal");
+    }
+
+    #[test]
+    fn sectors_convert_to_rounded_decimal_gigabytes() {
+        assert_eq!(sectors_to_gb(61_069_312), 31.3);
+        assert_eq!(sectors_to_gb(40_763_392), 20.9);
+        assert_eq!(sectors_to_gb(19_240_960), 9.9);
+        assert_eq!(sectors_to_gb(1_048_576), 0.5);
+    }
+
+    #[test]
+    fn mount_point_resolves_dev_root_symlinks_escapes_and_prefers_root_over_binds() {
+        let sample = "\
+/dev/root /var/lib/containers/bind ext4 rw,noatime 0 0
+/dev/root / ext4 rw,noatime 0 0
+/dev/disk/by-label/BOOT /media/kali/My\\040Card\\134Boot vfat rw 0 0
+";
+        let root_mp = mount_point_in(
+            sample,
+            "/dev/mmcblk0p3",
+            |_| Some("/dev/mmcblk0p3".into()),
+            |_| None,
+        );
+        assert_eq!(root_mp.as_deref(), Some("/"));
+
+        let symlink_mp = mount_point_in(
+            sample,
+            "/dev/mmcblk0p1",
+            |_| None,
+            |p| match p {
+                "/dev/mmcblk0p1" | "/dev/disk/by-label/BOOT" => {
+                    Some(std::path::PathBuf::from("/dev/mmcblk0p1"))
+                }
+                _ => None,
+            },
+        );
+        assert_eq!(symlink_mp.as_deref(), Some("/media/kali/My Card\\Boot"));
     }
 }

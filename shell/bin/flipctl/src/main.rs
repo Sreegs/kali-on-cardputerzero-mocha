@@ -454,17 +454,74 @@ mod detail {
         out
     }
 
-    /// The two disks the Disk info screen shows.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SdPartition {
+        pub label: String,
+        pub size_gb: f32,
+        pub dual_boot_stock: bool,
+        pub usage: Disk,
+    }
+
+    /// The disks and partitions the Disk info screen shows.
     ///
-    /// The prototype shows only the SD card. The internal storage is where the system
-    /// usually lives, so it is the one a person is more likely to be asking about.
+    /// Boards with dedicated internal flash (`UFS` or `eMMC`) show internal storage plus
+    /// the external SD card. SD-booted boards like CardputerZero enumerate the microSD
+    /// card total and every partition on it (`Kali Root`, `Boot`, and Dual-Boot `Stock OS`).
     #[derive(Clone, Default, PartialEq)]
     pub struct Disks {
         pub internal: Disk,
-        /// What the internal storage is: UFS, eMMC, or Root (SD) on SD-booted boards.
         pub internal_kind: &'static str,
         pub sd: Disk,
         pub sd_label: &'static str,
+        pub sd_card_summary: Option<String>,
+        pub sd_partitions: Vec<SdPartition>,
+    }
+
+    pub fn format_sd_partitions(
+        total_gb: Option<f32>,
+        model: Option<String>,
+        parts: Vec<sysinfo::BlockPartition>,
+        has_stock_cfg: bool,
+    ) -> (Option<String>, Vec<SdPartition>) {
+        let sum_gb: f32 =
+            ((parts.iter().map(|p| p.size_gb as f64).sum::<f64>()) * 10.0).round() as f32 / 10.0;
+        let card_gb = total_gb.filter(|&g| g > 0.0).or_else(|| (sum_gb > 0.0).then_some(sum_gb));
+        let summary = match (model.filter(|m| !m.is_empty()), card_gb) {
+            (Some(m), Some(gb)) => Some(format!("{m} ({gb:.1} GB)")),
+            (None, Some(gb)) => Some(format!("{gb:.1} GB")),
+            (Some(m), None) => Some(m),
+            (None, None) => None,
+        };
+
+        let is_dual_boot = has_stock_cfg;
+
+        let mut ordered: Vec<(u8, u32, SdPartition)> = parts
+            .into_iter()
+            .map(|p| {
+                let (prio, label, dual_boot_stock) = match p.mount_point.as_deref() {
+                    Some("/") => (0, format!("Kali Root (p{})", p.number), false),
+                    Some("/boot/firmware" | "/boot") => (1, format!("Boot (p{})", p.number), false),
+                    None if p.number == 1 => (1, format!("Boot (p{})", p.number), false),
+                    None if p.number == 2 && is_dual_boot => {
+                        (2, format!("Stock OS (p{})", p.number), true)
+                    }
+                    Some(mp) => (3, format!("{mp} (p{})", p.number), false),
+                    None => (3, format!("Partition (p{})", p.number), false),
+                };
+                (
+                    prio,
+                    p.number,
+                    SdPartition {
+                        label,
+                        size_gb: p.size_gb,
+                        dual_boot_stock,
+                        usage: p.usage,
+                    },
+                )
+            })
+            .collect();
+        ordered.sort_by_key(|(prio, num, _)| (*prio, *num));
+        (summary, ordered.into_iter().map(|(_, _, p)| p).collect())
     }
 
     fn read_disks() -> Disks {
@@ -480,27 +537,57 @@ mod detail {
                 internal_kind: kind,
                 sd: usage(sd_dev),
                 sd_label: "SD Card",
+                ..Default::default()
             },
             None => {
-                // Boards like CardputerZero (CM0 Lite) boot directly from the microSD slot:
-                // avoid listing the root microSD partition twice as both "Disk" and "SD Card".
-                let root_on_sd = sysinfo::device_at("/")
+                let root_dev = sysinfo::device_at("/");
+                let root_on_sd = root_dev
+                    .as_deref()
                     .zip(sd_dev.as_deref())
-                    .is_some_and(|(r, s)| r.starts_with(s));
-                if root_on_sd {
-                    Disks {
+                    .is_some_and(|(r, s)| {
+                        r == s
+                            || r.strip_prefix(s).is_some_and(|rest| {
+                                rest.starts_with('p')
+                                    && !rest[1..].is_empty()
+                                    && rest[1..].chars().all(|c| c.is_ascii_digit())
+                            })
+                    });
+                if let (true, Some(sd)) = (root_on_sd, sd_dev.as_deref()) {
+                    let parts = sysinfo::disk_partitions(sd);
+                    if !parts.is_empty() {
+                        let has_stock_cfg = [
+                            "/boot/firmware/config.stock.txt",
+                            "/boot/firmware/config.kali.txt",
+                            "/boot/firmware/kali-dualboot.state",
+                        ]
+                        .iter()
+                        .any(|p| std::path::Path::new(p).exists());
+                        let (sd_card_summary, sd_partitions) = format_sd_partitions(
+                            sysinfo::block_size_gb(sd),
+                            sysinfo::block_model(sd),
+                            parts,
+                            has_stock_cfg,
+                        );
+                        return Disks {
+                            sd_card_summary,
+                            sd_partitions,
+                            ..Default::default()
+                        };
+                    }
+                    return Disks {
                         internal: sysinfo::disk_at("/"),
                         internal_kind: "microSD (/)",
                         sd: sysinfo::disk_at("/boot/firmware"),
                         sd_label: "Boot (FAT32)",
-                    }
-                } else {
-                    Disks {
-                        internal: sysinfo::disk_at("/"),
-                        internal_kind: "Disk",
-                        sd: usage(sd_dev),
-                        sd_label: "SD Card",
-                    }
+                        ..Default::default()
+                    };
+                }
+                Disks {
+                    internal: sysinfo::disk_at("/"),
+                    internal_kind: "Disk",
+                    sd: usage(sd_dev),
+                    sd_label: "SD Card",
+                    ..Default::default()
                 }
             }
         }
@@ -1834,8 +1921,29 @@ mod detail {
         (0, "Top")
     }
 
-    /// Both disks: the machine's own storage, then the SD card (or boot partition).
+    /// Disks & SD partitions: on SD-booted boards, the whole card summary followed by
+    /// every partition (`Kali Root`, `Boot`, Dual-Boot `Stock OS`, etc.); on internal-flash
+    /// boards, internal storage then the external SD card.
     fn disk_rows(d: &Disks) -> Vec<DetailRow> {
+        if !d.sd_partitions.is_empty() {
+            let mut out = Vec::new();
+            if let Some(summary) = &d.sd_card_summary {
+                out.push(DetailRow { kind: 5, ..row("microSD", summary) });
+            }
+            for part in &d.sd_partitions {
+                if !out.is_empty() {
+                    out.push(divider());
+                }
+                if part.usage.mounted {
+                    out.extend(one_disk(&part.label, &part.usage));
+                } else if part.dual_boot_stock {
+                    out.push(row(&part.label, &format!("{:.1} GB (Dual-Boot)", part.size_gb)));
+                } else {
+                    out.push(row(&part.label, &format!("{:.1} GB (unmounted)", part.size_gb)));
+                }
+            }
+            return out;
+        }
         let mut out = one_disk(d.internal_kind, &d.internal);
         let second_label = if d.sd_label.is_empty() { "SD Card" } else { d.sd_label };
         if d.sd.mounted || second_label == "SD Card" {
@@ -2098,6 +2206,128 @@ mod detail {
             }
         }
         out
+    }
+    #[cfg(test)]
+    mod disk_tests {
+        use super::*;
+
+        #[test]
+        fn sd_boot_disk_rows_show_kali_root_boot_and_dual_boot_stock_os() {
+            let parts = vec![
+                sysinfo::BlockPartition {
+                    name: "mmcblk0p1".into(),
+                    number: 1,
+                    size_gb: 0.5,
+                    mount_point: Some("/boot/firmware".into()),
+                    usage: Disk {
+                        device: "/dev/mmcblk0p1".into(),
+                        mounted: true,
+                        used_gb: 0.1,
+                        total_gb: 0.5,
+                    },
+                },
+                sysinfo::BlockPartition {
+                    name: "mmcblk0p2".into(),
+                    number: 2,
+                    size_gb: 9.9,
+                    mount_point: None,
+                    usage: Disk {
+                        device: "/dev/mmcblk0p2".into(),
+                        mounted: false,
+                        used_gb: 0.0,
+                        total_gb: 9.9,
+                    },
+                },
+                sysinfo::BlockPartition {
+                    name: "mmcblk0p3".into(),
+                    number: 3,
+                    size_gb: 20.9,
+                    mount_point: Some("/".into()),
+                    usage: Disk {
+                        device: "/dev/mmcblk0p3".into(),
+                        mounted: true,
+                        used_gb: 5.6,
+                        total_gb: 20.4,
+                    },
+                },
+            ];
+            let (sd_card_summary, sd_partitions) =
+                format_sd_partitions(Some(31.3), None, parts, true);
+            assert_eq!(sd_card_summary.as_deref(), Some("31.3 GB"));
+            assert_eq!(
+                sd_partitions.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(),
+                ["Kali Root (p3)", "Boot (p1)", "Stock OS (p2)"]
+            );
+            let rows = disk_rows(&Disks {
+                sd_card_summary,
+                sd_partitions,
+                ..Default::default()
+            });
+            assert_eq!(rows.len(), 9, "fits on 9-row detail viewport without scrolling");
+            assert!(rows.iter().any(|r| r.label == "microSD" && r.value == "31.3 GB"));
+            assert!(rows.iter().any(|r| r.label == "Kali Root (p3)" && r.value == "5.6/20.4 GB"));
+            assert!(rows.iter().any(|r| r.label == "Boot (p1)" && r.value == "0.1/0.5 GB"));
+            assert!(
+                rows.iter().any(|r| r.label == "Stock OS (p2)" && r.value == "9.9 GB (Dual-Boot)")
+            );
+        }
+
+        #[test]
+        fn custom_three_partition_sd_card_does_not_mislabel_p2_as_stock_os() {
+            let parts = vec![
+                sysinfo::BlockPartition {
+                    name: "mmcblk0p1".into(),
+                    number: 1,
+                    size_gb: 0.5,
+                    mount_point: Some("/boot/firmware".into()),
+                    usage: Disk {
+                        device: "/dev/mmcblk0p1".into(),
+                        mounted: true,
+                        used_gb: 0.1,
+                        total_gb: 0.5,
+                    },
+                },
+                sysinfo::BlockPartition {
+                    name: "mmcblk0p2".into(),
+                    number: 2,
+                    size_gb: 10.0,
+                    mount_point: Some("/home".into()),
+                    usage: Disk {
+                        device: "/dev/mmcblk0p2".into(),
+                        mounted: true,
+                        used_gb: 1.2,
+                        total_gb: 10.0,
+                    },
+                },
+                sysinfo::BlockPartition {
+                    name: "mmcblk0p3".into(),
+                    number: 3,
+                    size_gb: 20.8,
+                    mount_point: Some("/".into()),
+                    usage: Disk {
+                        device: "/dev/mmcblk0p3".into(),
+                        mounted: true,
+                        used_gb: 4.0,
+                        total_gb: 20.4,
+                    },
+                },
+            ];
+            let (_, mounted_p2) = format_sd_partitions(Some(31.3), None, parts.clone(), true);
+            assert_eq!(
+                mounted_p2.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(),
+                ["Kali Root (p3)", "Boot (p1)", "/home (p2)"]
+            );
+
+            let mut unmounted = parts;
+            unmounted[1].mount_point = None;
+            unmounted[1].usage.mounted = false;
+            let (_, single_boot) = format_sd_partitions(Some(31.3), None, unmounted, false);
+            assert_eq!(
+                single_boot.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(),
+                ["Kali Root (p3)", "Boot (p1)", "Partition (p2)"]
+            );
+            assert!(!single_boot[2].dual_boot_stock);
+        }
     }
 }
 
