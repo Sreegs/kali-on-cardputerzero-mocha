@@ -354,7 +354,7 @@ pub static KALI: Menu = Menu {
         Row { label: "Net Map", icon: 17, frames: 1, stat: Stat::None, act: Act::HostApp("netmap") },
         Row { label: "Packet Lens", icon: 5, frames: 10, stat: Stat::None, act: Act::HostApp("pktlens") },
         Row { label: "SPI Flash", icon: 18, frames: 1, stat: Stat::None, act: Act::HostApp("spiflash") },
-        Row { label: "USB Arsenal", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::HostApp("usb-arsenal") },
+        Row { label: "USB Arsenal", icon: 37, frames: 1, stat: Stat::UsbGadget, act: Act::HostApp("usb-arsenal") },
         Row { label: "Wi-Fi Recon", icon: 12, frames: 1, stat: Stat::None, act: Act::HostApp("wifi-recon") },
         Row { label: "Bluetooth & BLE", icon: 11, frames: 1, stat: Stat::Bluetooth, act: Act::HostApp("bt-arsenal") },
         Row { label: "IR Arsenal", icon: 11, frames: 1, stat: Stat::None, act: Act::HostApp("ir-arsenal") },
@@ -373,15 +373,15 @@ pub static KALI: Menu = Menu {
 pub static HARDWARE: Menu = Menu {
     title: "Cardputer HW",
     rows: &[
-        Row { label: "Audio Volume", icon: 21, frames: 1, stat: Stat::Audio, act: Act::Audio },
-        Row { label: "LCD Backlight", icon: 8, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
-        Row { label: "LCD Timeout", icon: 8, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
-        Row { label: "USB OTG Gadget", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
+        Row { label: "Audio Volume", icon: 39, frames: 1, stat: Stat::Audio, act: Act::Audio },
+        Row { label: "LCD Backlight", icon: 32, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
+        Row { label: "LCD Timeout", icon: 40, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
+        Row { label: "USB OTG Gadget", icon: 37, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
         Row { label: "HDMI Desktop", icon: 1, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
-        Row { label: "EXT 5V Rail", icon: 20, frames: 1, stat: Stat::Rail(cz::Rail::Ext5v), act: Act::Rail(cz::Rail::Ext5v) },
-        Row { label: "Grove 5V Out", icon: 20, frames: 1, stat: Stat::Rail(cz::Rail::Grove5v), act: Act::Rail(cz::Rail::Grove5v) },
+        Row { label: "EXT 5V Rail", icon: 33, frames: 1, stat: Stat::Rail(cz::Rail::Ext5v), act: Act::Rail(cz::Rail::Ext5v) },
+        Row { label: "Grove 5V Out", icon: 33, frames: 1, stat: Stat::Rail(cz::Rail::Grove5v), act: Act::Rail(cz::Rail::Grove5v) },
         Row { label: "Grove Pin Mode", icon: 15, frames: 1, stat: Stat::Rail(cz::Rail::GroveMode), act: Act::Rail(cz::Rail::GroveMode) },
-        Row { label: "USB-C OTG Mux", icon: 13, frames: 1, stat: Stat::Rail(cz::Rail::UsbMux), act: Act::Rail(cz::Rail::UsbMux) },
+        Row { label: "USB-C OTG Mux", icon: 37, frames: 1, stat: Stat::Rail(cz::Rail::UsbMux), act: Act::Rail(cz::Rail::UsbMux) },
         Row { label: "14P Cap UART", icon: 11, frames: 1, stat: Stat::CapUart, act: Act::CapUart },
     ],
 };
@@ -446,7 +446,7 @@ const WEB_KVM_ENTRY: Row =
 pub static NETWORK: Menu = Menu {
     title: "Network",
     rows: &[
-        Row { label: "Stealth mode", icon: 19, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
+        Row { label: "Stealth mode", icon: 48, frames: 1, stat: Stat::Stealth, act: Act::Stealth },
         WEB_KVM_ENTRY,
         Row { label: "Airplane mode", icon: 9, frames: 10, stat: Stat::Airplane, act: Act::Airplane },
         Row { label: "Wi-Fi", icon: 12, frames: 1, stat: Stat::Wifi, act: Act::Wifi },
@@ -456,7 +456,7 @@ pub static NETWORK: Menu = Menu {
         Row { label: "Sharing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Sharing) },
         Row { label: "5G Modem", icon: 11, frames: 1, stat: Stat::Modem, act: Act::Detail(Detail::Modem) },
         Row { label: "Routing info", icon: 17, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Routing) },
-        Row { label: "USB OTG Gadget", icon: 13, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
+        Row { label: "USB OTG Gadget", icon: 37, frames: 1, stat: Stat::UsbGadget, act: Act::UsbGadget },
     ],
 };
 
@@ -464,13 +464,13 @@ pub static NETWORK: Menu = Menu {
 pub static DESKTOP: Menu = Menu {
     title: "Kali Desktop",
     rows: &[
-        Row { label: "Input (Kbd + Mouse)", icon: 1, frames: 1, stat: Stat::None, act: Act::DesktopInput },
+        Row { label: "Input (Kbd + Mouse)", icon: 38, frames: 1, stat: Stat::None, act: Act::DesktopInput },
         Row { label: "Desktop info", icon: 10, frames: 1, stat: Stat::None, act: Act::Detail(Detail::Desktop) },
-        Row { label: "Desktop Mode", icon: 8, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
+        Row { label: "Desktop Mode", icon: 32, frames: 1, stat: Stat::HdmiMode, act: Act::HdmiMode },
         Row { label: "Remote VNC (:5900)", icon: 17, frames: 1, stat: Stat::DesktopVnc, act: Act::DesktopVnc },
         Row { label: "Workspace", icon: 14, frames: 1, stat: Stat::DesktopWs, act: Act::DesktopWs },
         Row { label: "Window Layout", icon: 8, frames: 1, stat: Stat::DesktopLayout, act: Act::DesktopLayout },
-        Row { label: "Audio Output", icon: 21, frames: 1, stat: Stat::DesktopAudioSink, act: Act::DesktopAudioSink },
+        Row { label: "Audio Output", icon: 39, frames: 1, stat: Stat::DesktopAudioSink, act: Act::DesktopAudioSink },
         Row { label: "Display Mode", icon: 8, frames: 1, stat: Stat::DesktopRes, act: Act::DesktopRes },
         Row { label: "Open Terminal", icon: 16, frames: 1, stat: Stat::None, act: Act::DesktopLaunch("launch-term") },
         Row { label: "Open App Menu", icon: 3, frames: 9, stat: Stat::None, act: Act::DesktopLaunch("launch-menu") },

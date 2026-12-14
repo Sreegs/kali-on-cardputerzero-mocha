@@ -234,6 +234,10 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.pn
     "$PAYLOAD/usr/share/czctl/assets/emblem-kali.png"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/doc/czctl/copyright" \
     "$PAYLOAD/usr/share/doc/czctl/copyright"
+install -m 644 "$REPO_ROOT/shell/LICENSES/CC-BY-SA-4.0.txt" \
+    "$PAYLOAD/usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt"
+install -m 644 "$REPO_ROOT/shell/crates/flipper-ui/assets/icons/NOTICE.md" \
+    "$PAYLOAD/usr/share/doc/czctl/NOTICE-icons.md"
 python3 "$REPO_ROOT/scripts/gen-kali-splash.py" \
     --emblem "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png" \
     --bmp "$PAYLOAD/usr/share/czctl/assets/splash.bmp" \

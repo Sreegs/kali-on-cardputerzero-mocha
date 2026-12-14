@@ -139,6 +139,10 @@ CZ_KERNEL_ABI="${DEPLOY_KABI}"
 CZREL
 
 cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
+install -m 644 "$REPO_ROOT/shell/LICENSES/CC-BY-SA-4.0.txt" \
+    "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt"
+install -m 644 "$REPO_ROOT/shell/crates/flipper-ui/assets/icons/NOTICE.md" \
+    "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl/NOTICE-icons.md"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
 cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg; do
@@ -451,6 +455,8 @@ install -m 644 -o 0 -g 0 usr/share/applications/cz-tiling-tutorial.desktop /usr/
 install -m 644 rootfs-overlay/usr/share/czctl/assets/emblem-kali.png /usr/share/czctl/assets/emblem-kali.png
 install -d -m 755 /usr/share/doc/czctl
 install -m 644 rootfs-overlay/usr/share/doc/czctl/copyright /usr/share/doc/czctl/copyright
+install -m 644 rootfs-overlay/usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt /usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt
+install -m 644 rootfs-overlay/usr/share/doc/czctl/NOTICE-icons.md /usr/share/doc/czctl/NOTICE-icons.md
 /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
 
 rm -f /etc/systemd/system/flipctl.service \

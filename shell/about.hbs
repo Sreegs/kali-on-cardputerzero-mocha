@@ -8,9 +8,12 @@ agreement), **those two distributed binaries as a whole are licensed under
 GPL-3.0-only**. `cz-term` does not link Slint. All sources remain publicly
 buildable.
 
-The panel's three pixel fonts are not crates and are not covered here: they live
-in `third_party/flipctl-fonts`, each with its own license, and HaxrCorp 4090 in
-particular is CC BY-SA 3.0 rather than MIT.
+The panel's three pixel fonts and its icon assets are not crates and are not
+covered in the crate list below: the fonts live in `third_party/flipctl-fonts`
+(HaxrCorp 4090 is CC BY-SA 3.0), and the icons in `crates/flipper-ui/assets/icons`
+combine `flipctl-slint` (`MIT`), `flipperone-mcu-firmware` (`CC-BY-SA-4.0`),
+`flipperzero-firmware` (`GPL-3.0-only`), and first-party (`MIT`) glyphs as
+listed in `crates/flipper-ui/assets/icons/NOTICE.md`.
 
 This file is generated from `Cargo.lock` by `scripts/gen-third-party-licenses.sh`.
 Do not edit it by hand.

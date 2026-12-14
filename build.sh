@@ -1302,12 +1302,16 @@ CHROOT
     ln -sfn czctl "$MNT_ROOT/usr/share/flipctl"
     install -m 644 "$SCRIPT_DIR/overlays/etc/umtprd/umtprd.conf" "$MNT_ROOT/etc/umtprd/umtprd.conf"
 
-    # Install source/binary license & third-party attribution notices (MIT, GPL-3.0 Slint, CC-BY-SA-3.0 font, ProFont)
+    # Install source/binary license & third-party attribution notices (MIT, GPL-3.0 Slint/icons, CC-BY-SA-3.0 font, CC-BY-SA-4.0 icons, ProFont)
     install -d -m 755 "$MNT_ROOT/usr/share/doc/czctl"
     install -m 644 "$SCRIPT_DIR/LICENSE" "$MNT_ROOT/usr/share/doc/czctl/LICENSE"
     install -m 644 "$SCRIPT_DIR/shell/THIRD-PARTY-LICENSES.md" "$MNT_ROOT/usr/share/doc/czctl/THIRD-PARTY-LICENSES.md"
     install -m 644 "$SCRIPT_DIR/shell/third_party/flipctl-fonts/HaxrCorp4090-FlipCTL/LICENSE" \
         "$MNT_ROOT/usr/share/doc/czctl/LICENSE-HaxrCorp4090-CC-BY-SA-3.0.txt"
+    install -m 644 "$SCRIPT_DIR/shell/LICENSES/CC-BY-SA-4.0.txt" \
+        "$MNT_ROOT/usr/share/doc/czctl/LICENSE-CC-BY-SA-4.0.txt"
+    install -m 644 "$SCRIPT_DIR/shell/crates/flipper-ui/assets/icons/NOTICE.md" \
+        "$MNT_ROOT/usr/share/doc/czctl/NOTICE-icons.md"
     install -m 644 "$SCRIPT_DIR/shell/bin/cz-term/fonts/LICENSE-ProFont.txt" "$MNT_ROOT/usr/share/doc/czctl/LICENSE-ProFont.txt"
     install -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/share/doc/czctl/copyright" \
         "$MNT_ROOT/usr/share/doc/czctl/copyright"
