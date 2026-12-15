@@ -86,7 +86,7 @@ pub struct Prefs {
     pub show_marks: bool,
     /// 0 `--cli`, 1 `--table`, 2 `--raw` for `cz-ov`.
     pub ov_mode: u8,
-    /// 0 Auto, 1 Kali Dark, 2 OG Flipper, 3 Flipper Mono.
+    /// 0 Auto, 1 Kali Dark, 2 OG Flipper, 3 Flipper Mono, 4 Catppuccin Mocha.
     pub theme_pref: u8,
 }
 
