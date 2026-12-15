@@ -456,7 +456,7 @@ def stage_shell_ipc_and_renders() -> None:
     with tempfile.TemporaryDirectory(prefix="cz-test-png-") as td:
         theme_hashes = set()
         all_png_ok = True
-        for theme in ("kali-dark", "og-flipper", "flipper-mono"):
+        for theme in ("kali-dark", "og-flipper", "flipper-mono", "catppuccin-mocha"):
             out_png = os.path.join(td, f"idle-{theme}.png")
             env = os.environ.copy()
             env["FLIPCTL_THEME"] = theme
@@ -485,8 +485,8 @@ def stage_shell_ipc_and_renders() -> None:
 
         check(
             st,
-            all_png_ok and len(theme_hashes) == 3,
-            "Headless 320x170 PNG renders succeeded across 10 screens and 3 distinct themes",
+            all_png_ok and len(theme_hashes) == 4,
+            "Headless 320x170 PNG renders succeeded across 10 screens and 4 distinct themes",
             f"PNG render check failed (ok={all_png_ok}, distinct_themes={len(theme_hashes)})",
         )
 

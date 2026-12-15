@@ -2,8 +2,8 @@
 //!
 //! The colours are the shell's tokens (`crates/flipper-ui/tokens.toml`) in the
 //! `FlipperTheme` global, and which palette is live (Kali Dark, OG Flipper,
-//! Flipper Mono) is the user's choice in czctl's settings, read with the
-//! shell's own `theme_choice`.
+//! Flipper Mono, Catppuccin Mocha) is the user's choice in czctl's settings,
+//! read with the shell's own `theme_choice`.
 //!
 //! Lookup order: `CZ_THEME` env (tests, screenshots), then czctl's choice.
 
@@ -113,6 +113,8 @@ mod tests {
     fn env_override_wins() {
         std::env::set_var("CZ_THEME", "og-flipper");
         assert_eq!(load(), ThemeChoice::OgFlipper);
+        std::env::set_var("CZ_THEME", "catppuccin-mocha");
+        assert_eq!(load(), ThemeChoice::CatppuccinMocha);
         std::env::remove_var("CZ_THEME");
     }
 
