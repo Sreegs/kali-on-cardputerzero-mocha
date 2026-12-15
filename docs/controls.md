@@ -37,7 +37,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser), the text web browser, at the `Start Page` or the `Bookmarks`. `Search Engine` cycles `DuckDuckGo`, `Bing`, `Brave`, and `Marginalia`. You can also open `Browser Help` and `Browser Settings`. If Chawan is not installed, the menu shows `Install Browser`.
 - Settings (`Menu -> Settings`):
   - Six categories fit on one screen without scrolling:
-    - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
+    - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
     - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard) and `Text Editor`.
     - **`Apps & Updates`**: `App Manager`, `Extra Packages`, and `Update Kali CZ`.
     - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
