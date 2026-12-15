@@ -8,8 +8,8 @@
 //!   onto `320x170` at **100% `1:1` unscaled bitmap-font sharpness**, rebuilds the 5
 //!   bottom softkeys as `52x14px` chamfered tabs directly above physical keys `4..8`
 //!   (`X = 48, 104, 160, 216, 272`), and re-skins monochrome frames into the active
-//!   `Kali Dark` / `OG Flipper` / `Flipper Mono` theme! Automatically falls back to
-//!   `Fill` for full-color games/video like `Doom`.
+//!   `Kali Dark` / `OG Flipper` / `Flipper Mono` / `Catppuccin Mocha` theme!
+//!   Automatically falls back to `Fill` for full-color games/video like `Doom`.
 //! - `Fill`: stretches landscape apps edge-to-edge across `320x170` via a sharp
 //!   subpixel-area coverage filter in original colours.
 //! - `Fit`: preserves exact source aspect ratio (`16:9` -> `302x170` centred).

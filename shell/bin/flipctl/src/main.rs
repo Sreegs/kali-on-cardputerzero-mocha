@@ -64,7 +64,8 @@ fn main() -> ExitCode {
             }
         } else {
             eprintln!(
-                "flipctl: unknown --theme {raw_theme:?} (expected kali-dark, og-flipper, or flipper-mono)"
+                "flipctl: unknown --theme {raw_theme:?} (expected kali-dark, og-flipper, flipper-mono, \
+                 or catppuccin-mocha)"
             );
             return ExitCode::FAILURE;
         }

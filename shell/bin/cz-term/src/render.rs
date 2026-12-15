@@ -530,7 +530,8 @@ impl Canvas {
             const FONTS: [&str; 4] =
                 ["ProFont12 (53c)", "ProFont15 (45c)", "ProFont11 (53c)", "Dense 4x7 (80c)"];
             const OV: [&str; 3] = ["CLI Sections", "Table 2D Pan", "Raw Pager"];
-            const THEMES: [&str; 4] = ["Auto (czctl)", "Kali Dark", "OG Flipper", "Flipper Mono"];
+            const THEMES: [&str; 5] =
+                ["Auto (czctl)", "Kali Dark", "OG Flipper", "Flipper Mono", "Catppuccin Mocha"];
             let keys = [
                 "Chrome Layout",
                 "Auto-Full TUI",
@@ -545,7 +546,7 @@ impl Canvas {
                 FONTS[prefs.font as usize % 4],
                 if prefs.show_marks { "ON (2px bar)" } else { "OFF" },
                 OV[prefs.ov_mode as usize % 3],
-                THEMES[prefs.theme_pref as usize % 4],
+                THEMES[prefs.theme_pref as usize % THEMES.len()],
             ];
             for i in 0..6 {
                 let ry = 16 + i as i32 * 22;

@@ -1,5 +1,5 @@
-//! Colour themes: Kali Dark, OG Flipper and Flipper Mono. Colours are RGB565, the
-//! LCD's own format.
+//! Colour themes: Kali Dark, OG Flipper, Flipper Mono and Catppuccin Mocha. Colours
+//! are RGB565, the LCD's own format.
 
 use crate::term::{cspec_idx, Colors, CSPEC_DEF_BG, CSPEC_DEF_FG};
 
@@ -12,27 +12,31 @@ pub enum Theme {
     KaliDark,
     OgFlipper,
     FlipperMono,
+    CatppuccinMocha,
 }
 
 /// The saved theme choice: Auto follows the shell (`czctl`) theme.
-pub const TPREF_COUNT: u8 = 4;
+pub const TPREF_COUNT: u8 = 5;
 
 pub fn from_pref(pref: u8, system: Theme) -> Theme {
     match pref {
         1 => Theme::KaliDark,
         2 => Theme::OgFlipper,
         3 => Theme::FlipperMono,
+        4 => Theme::CatppuccinMocha,
         _ => system,
     }
 }
 
 impl Theme {
-    /// The shell's theme name: anything with "og" is OG Flipper, with "mono" Flipper
-    /// Mono, and the rest Kali Dark.
+    /// The shell's theme name: anything with "catppuccin" or "mocha" is Catppuccin
+    /// Mocha, with "og" OG Flipper, with "mono" Flipper Mono, and the rest Kali Dark.
     pub fn from_name(name: &str) -> Theme {
         let name =
             name.split(|c: char| c.is_ascii_whitespace()).next().unwrap_or("").to_ascii_lowercase();
-        if name.contains("og") {
+        if name.contains("catppuccin") || name.contains("mocha") {
+            Theme::CatppuccinMocha
+        } else if name.contains("og") {
             Theme::OgFlipper
         } else if name.contains("mono") {
             Theme::FlipperMono
@@ -46,6 +50,7 @@ impl Theme {
             Theme::OgFlipper => rgb565(0xff, 0x82, 0x00),
             Theme::FlipperMono => rgb565(0xff, 0xff, 0xff),
             Theme::KaliDark => rgb565(0x08, 0x0c, 0x16),
+            Theme::CatppuccinMocha => rgb565(0x1e, 0x1e, 0x2e), // Base
         }
     }
 
@@ -53,6 +58,7 @@ impl Theme {
         match self {
             Theme::OgFlipper | Theme::FlipperMono => rgb565(0, 0, 0),
             Theme::KaliDark => rgb565(0xeb, 0xf3, 0xff),
+            Theme::CatppuccinMocha => rgb565(0xcd, 0xd6, 0xf4), // Text
         }
     }
 
@@ -60,6 +66,7 @@ impl Theme {
         match self {
             Theme::OgFlipper | Theme::FlipperMono => rgb565(0, 0, 0),
             Theme::KaliDark => rgb565(0x38, 0xbc, 0xff),
+            Theme::CatppuccinMocha => rgb565(0xf5, 0xe0, 0xdc), // Rosewater
         }
     }
 
@@ -68,15 +75,21 @@ impl Theme {
             Theme::OgFlipper => rgb565(0xff, 0x82, 0x00),
             Theme::FlipperMono => rgb565(0xff, 0xff, 0xff),
             Theme::KaliDark => rgb565(0x08, 0x0c, 0x16),
+            Theme::CatppuccinMocha => rgb565(0x1e, 0x1e, 0x2e), // Base
         }
+    }
+
+    /// OG Flipper and Flipper Mono are light grounds, where bright ink is unreadable.
+    fn is_light(self) -> bool {
+        matches!(self, Theme::OgFlipper | Theme::FlipperMono)
     }
 
     /// Text on an active (filled) pill.
     pub fn on_active(self) -> u16 {
-        if self == Theme::KaliDark {
-            rgb565(255, 255, 255)
-        } else {
-            self.bg()
+        match self {
+            Theme::KaliDark => rgb565(255, 255, 255),
+            Theme::CatppuccinMocha => rgb565(0x11, 0x11, 0x1b), // Crust
+            _ => self.bg(),
         }
     }
 
@@ -101,6 +114,32 @@ impl Theme {
                     [212, 142, 255],
                     [108, 232, 255],
                     [255, 255, 255],
+                ];
+                let [r, g, b] = PAL[idx];
+                rgb565(r, g, b)
+            }
+            Theme::CatppuccinMocha => {
+                // Catppuccin Mocha's terminal colours. Background black stays on Base.
+                if is_bg && idx == 0 {
+                    return self.bg();
+                }
+                const PAL: [[u8; 3]; 16] = [
+                    [69, 71, 90],    // Surface1
+                    [243, 139, 168], // Red
+                    [166, 227, 161], // Green
+                    [249, 226, 175], // Yellow
+                    [137, 180, 250], // Blue
+                    [245, 194, 231], // Pink
+                    [148, 226, 213], // Teal
+                    [186, 194, 222], // Subtext1
+                    [88, 91, 112],   // Surface2
+                    [243, 139, 168], // Red
+                    [166, 227, 161], // Green
+                    [249, 226, 175], // Yellow
+                    [137, 180, 250], // Blue
+                    [245, 194, 231], // Pink
+                    [148, 226, 213], // Teal
+                    [166, 173, 200], // Subtext0
                 ];
                 let [r, g, b] = PAL[idx];
                 rgb565(r, g, b)
@@ -166,7 +205,8 @@ impl Theme {
     }
 
     /// A cell colour on this theme. On the light themes a bright foreground is
-    /// unreadable, so it falls back to the theme's text colour.
+    /// unreadable, so it falls back to the theme's text colour. The dark themes
+    /// (Kali Dark, Catppuccin Mocha) keep it.
     pub fn resolve(self, spec: u16, is_bg: bool, bold: bool) -> u16 {
         if spec == CSPEC_DEF_BG {
             return if is_bg { self.bg() } else { self.fg() };
@@ -175,7 +215,7 @@ impl Theme {
             return self.fg();
         }
         let light_fix = |r: u8, g: u8, b: u8| {
-            if self != Theme::KaliDark && !is_bg {
+            if self.is_light() && !is_bg {
                 let lum = (r as u32 * 30 + g as u32 * 59 + b as u32 * 11) / 100;
                 if lum > 95 {
                     return self.fg();
@@ -238,6 +278,18 @@ impl Theme {
                 err: rgb565(0, 0, 0),
                 panel: rgb565(0xf4, 0xf4, 0xf4),
             },
+            Theme::CatppuccinMocha => Chrome {
+                bar_bg: rgb565(0x11, 0x11, 0x1b),    // Crust
+                border: rgb565(0x45, 0x47, 0x5a),    // Surface1
+                pill_idle: rgb565(0x31, 0x32, 0x44), // Surface0
+                pill_act: rgb565(0xcb, 0xa6, 0xf7),  // Mauve
+                text: rgb565(0xcd, 0xd6, 0xf4),      // Text
+                dim: rgb565(0xa6, 0xad, 0xc8),       // Subtext0
+                accent: rgb565(0xcb, 0xa6, 0xf7),    // Mauve
+                ok: rgb565(0xa6, 0xe3, 0xa1),        // Green
+                err: rgb565(0xf3, 0x8b, 0xa8),       // Red
+                panel: rgb565(0x18, 0x18, 0x25),     // Mantle
+            },
             Theme::KaliDark => Chrome {
                 bar_bg: rgb565(12, 24, 48),
                 border: rgb565(36, 62, 102),
@@ -280,6 +332,32 @@ mod tests {
         assert_eq!(Theme::from_name("Flipper-Mono"), Theme::FlipperMono);
         assert_eq!(Theme::from_name("kali"), Theme::KaliDark);
         assert_eq!(Theme::from_name(""), Theme::KaliDark);
+        assert_eq!(Theme::from_name("catppuccin-mocha\n"), Theme::CatppuccinMocha);
+        assert_eq!(Theme::from_name("Mocha"), Theme::CatppuccinMocha);
+    }
+
+    #[test]
+    fn every_saved_choice_names_its_own_theme() {
+        let system = Theme::KaliDark;
+        assert_eq!(from_pref(0, system), system);
+        let picked: Vec<Theme> = (1..TPREF_COUNT).map(|p| from_pref(p, system)).collect();
+        assert_eq!(
+            picked,
+            [Theme::KaliDark, Theme::OgFlipper, Theme::FlipperMono, Theme::CatppuccinMocha]
+        );
+        assert_eq!(from_pref(TPREF_COUNT, Theme::FlipperMono), Theme::FlipperMono);
+    }
+
+    #[test]
+    fn catppuccin_mocha_is_dark_and_keeps_bright_ink() {
+        let c = Theme::CatppuccinMocha;
+        let bright = c.resolve(cspec_rgb(250, 250, 250), false, false);
+        assert_eq!(bright, rgb565(255, 255, 255));
+        assert_ne!(bright, c.fg());
+        assert_eq!(c.resolve(cspec_idx(0), true, false), c.bg());
+        assert_eq!(c.resolve(cspec_idx(1), false, true), c.ansi16(9, false));
+        assert_ne!(c.on_active(), c.chrome().pill_act);
+        assert_ne!(c.cursor_bg(), c.cursor_fg());
     }
 
     #[test]

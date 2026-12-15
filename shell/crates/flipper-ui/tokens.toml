@@ -11,8 +11,9 @@ panel_width = 320
 panel_height = 170
 
 [color]
-# Default theme: Kali Dark on pure Flipper One UI elements (`[palette.og_flipper]`
-# and `[palette.flipper_mono]` below provide live-switchable OG Flipper & Mono options).
+# Default theme: Kali Dark on pure Flipper One UI elements (`[palette.og_flipper]`,
+# `[palette.flipper_mono]` and `[palette.catppuccin_mocha]` below provide
+# live-switchable OG Flipper, Mono & Catppuccin Mocha options).
 white         = "#080c16"   # canvas ground, modal/card base
 black         = "#ebf3ff"   # primary text, crisp glyphs, active highlights
 
@@ -205,6 +206,69 @@ kali_red      = "#ffffff"
 kali_exit_bg  = "#ffffff"
 kali_exit_fg  = "#000000"
 badge_fg      = "#ffffff"
+
+[palette.catppuccin_mocha]
+# Catppuccin Mocha (https://catppuccin.com/palette, MIT): official colours only,
+# Mauve as the accent. Each value's comment names its Catppuccin colour.
+white         = "#1e1e2e"   # Base
+black         = "#cdd6f4"   # Text
+divider       = "#45475a"   # Surface1
+disabled_bg   = "#181825"   # Mantle
+disabled_fg   = "#6c7086"   # Overlay0
+status_dim    = "#a6adc8"   # Subtext0
+card_stroke   = "#45475a"   # Surface1
+pill          = "#313244"   # Surface0
+chevron_bar   = "#cba6f7"   # Mauve
+rule_light    = "#313244"   # Surface0
+rule_faint    = "#313244"   # Surface0
+chip_fill     = "#313244"   # Surface0
+pick_rule     = "#45475a"   # Surface1
+app_bar       = "#11111b"   # Crust
+scan_text     = "#a6adc8"   # Subtext0
+scan_weak     = "#45475a"   # Surface1
+scan_stripe   = "#181825"   # Mantle
+scan_fade     = "#6c7086"   # Overlay0
+chevron_flash = "#b4befe"   # Lavender
+popup_edge    = "#cba6f7"   # Mauve
+keycap_dim    = "#a6adc8"   # Subtext0
+sw_tab        = "#cba6f7"   # Mauve
+sw_tab_deep   = "#45475a"   # Surface1
+sw_bar_deep   = "#181825"   # Mantle
+dialog_body   = "#a6adc8"   # Subtext0
+field_label   = "#89b4fa"   # Blue
+sdr_scale        = "#45475a"   # Surface1
+sdr_fill         = "#313244"   # Surface0
+sdr_pill_off     = "#6c7086"   # Overlay0
+widget_stroke    = "#313244"   # Surface0
+profile_bar      = "#313244"   # Surface0
+profile_bar_text = "#a6adc8"   # Subtext0
+text_page_head   = "#313244"   # Surface0
+bar_bg        = "#11111b"   # Crust
+bar_fg        = "#cdd6f4"   # Text
+header_bg     = "#181825"   # Mantle
+bar_bg_light  = "#313244"   # Surface0
+bar_fg_light  = "#cdd6f4"   # Text
+overlay       = "#11111b"   # Crust
+sel_bg        = "#313244"   # Surface0
+sel_edge      = "#b4befe"   # Lavender
+soft_bg       = "#181825"   # Mantle
+soft_edge     = "#cba6f7"   # Mauve
+press_bg      = "#cba6f7"   # Mauve
+press_fg      = "#11111b"   # Crust
+accent        = "#cba6f7"   # Mauve
+status_low    = "#f38ba8"   # Red
+input_error   = "#f38ba8"   # Red
+kali_panel    = "#181825"   # Mantle
+kali_sel_bg   = "#313244"   # Surface0
+kali_tab_act  = "#cba6f7"   # Mauve
+kali_btn_bg   = "#181825"   # Mantle
+kali_cyan     = "#89dceb"   # Sky
+kali_green    = "#a6e3a1"   # Green
+kali_yellow   = "#f9e2af"   # Yellow
+kali_red      = "#f38ba8"   # Red
+kali_exit_bg  = "#313244"   # Surface0
+kali_exit_fg  = "#f38ba8"   # Red
+badge_fg      = "#11111b"   # Crust
 
 [alpha]
 overlay = 0.78

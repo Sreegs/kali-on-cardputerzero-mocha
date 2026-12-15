@@ -130,12 +130,34 @@ BSS aa:bb:cc:dd:ee:01(on wlan0)\n\
         assert_eq!(bss[0].channel, 6);
         assert_eq!(bss[0].security, "WPA2");
 
+        // Every theme paints its own ground: the commonest pixel of a frame is the
+        // palette's canvas (`white`) as RGB565 delivers it, and no two themes
+        // produce the same frame.
+        let mut themed: Vec<Vec<u8>> = Vec::new();
+        for choice in flipctl_app::theme_choice::ThemeChoice::ALL {
+            std::env::set_var("FLIPCTL_THEME", choice.slug());
+            let frame = flipctl_pages::shot(UsbArsenal::new(), flipctl_app::Status::default());
+            assert_eq!(frame.len(), 320 * 170 * 3);
+            let mut counts = std::collections::HashMap::new();
+            for px in frame.as_chunks::<3>().0 {
+                *counts.entry(*px).or_insert(0usize) += 1;
+            }
+            let ground = counts.into_iter().max_by_key(|(_, n)| *n).unwrap().0;
+            let (r, g, b) = choice.palette().white;
+            let (r, g, b) = flipctl_app::pixel::Gray8::from_rgb(r, g, b).to_rgb8();
+            assert_eq!(ground, [r, g, b], "{} paints its canvas token", choice.slug());
+            assert!(!themed.contains(&frame), "{} repeats another theme", choice.slug());
+            themed.push(frame);
+        }
+        std::env::remove_var("FLIPCTL_THEME");
+
         if let Some(dir) = std::env::var_os("CZ_SHOT_DIR") {
             let dir = PathBuf::from(dir);
             for (slug, name) in [
                 ("kali-dark", "kali_flipper_usb_arsenal.png"),
                 ("og-flipper", "og_flipper_usb_arsenal.png"),
                 ("flipper-mono", "flipper_mono_usb_arsenal.png"),
+                ("catppuccin-mocha", "catppuccin_mocha_usb_arsenal.png"),
             ] {
                 std::env::set_var("FLIPCTL_THEME", slug);
                 let frame = flipctl_pages::shot(UsbArsenal::new(), flipctl_app::Status::default());
